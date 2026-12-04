@@ -7,7 +7,14 @@ final class InstallationLog: @unchecked Sendable {
     private let lock = NSLock()
     private var previousStep: InstallStep?
     private var previousTitle: String?
+    private var previousDetail: String?
     private let verbose: Bool
+    var lastContext: String? {
+        lock.lock(); defer { lock.unlock() }
+        guard let title = previousTitle else { return nil }
+        if let detail = previousDetail, !detail.isEmpty { return "\(title) (\(detail))" }
+        return title
+    }
     init(enabled: Bool, verbose: Bool = true) {
         self.verbose = verbose
         let path = URL(fileURLWithPath: "/var/log/gravity-installer.log")
@@ -19,9 +26,16 @@ final class InstallationLog: @unchecked Sendable {
     func append(_ event: InstallEvent) {
         lock.lock(); defer { lock.unlock() }
         // Log operation boundaries, never user credentials or PTY transcripts.
-        if event.step == previousStep && event.title == previousTitle && event.fraction != 1 { return }
-        previousStep = event.step; previousTitle = event.title
+        if event.step == previousStep && event.title == previousTitle && event.detail == previousDetail && event.fraction != 1 { return }
+        previousStep = event.step; previousTitle = event.title; previousDetail = event.detail
         let line = "\(ISO8601DateFormatter().string(from: Date())) \(event.step.rawValue) \(event.title)\(verbose ? event.detail.map { " " + $0 } ?? "" : "")\n"
+        try? handle?.write(contentsOf: Data(line.utf8))
+    }
+    func failure(_ message: String) {
+        lock.lock(); defer { lock.unlock() }
+        let stepName = previousStep?.rawValue ?? "unknown"
+        let clean = message.replacingOccurrences(of: "\n", with: " ")
+        let line = "\(ISO8601DateFormatter().string(from: Date())) error step=\(stepName) \(clean)\n"
         try? handle?.write(contentsOf: Data(line.utf8))
     }
     func bootSelection(target: String, selected: String, device: String) {

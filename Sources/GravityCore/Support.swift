@@ -109,9 +109,18 @@ func checksums(_ url: URL) throws -> (sha256: String, crc: UInt32, size: Int64) 
 /// Commands are argument arrays, never shell text. Credential arguments are not logged.
 public protocol CommandRunning: Sendable {
     func run(_ executable: String, _ arguments: [String], input: Data?) throws -> Data
+    func runStreaming(_ executable: String, _ arguments: [String], onOutput: @escaping (String) -> Void) throws -> Data
     func authenticated(_ executable: String, _ arguments: [String], credentials: Credentials) throws
 }
 public extension CommandRunning {
+    func runStreaming(_ executable: String, _ arguments: [String], onOutput: @escaping (String) -> Void) throws -> Data {
+        let data = try run(executable, arguments, input: nil)
+        let text = String(decoding: data, as: UTF8.self)
+        for line in text.components(separatedBy: CharacterSet.newlines) where !line.isEmpty {
+            onOutput(line)
+        }
+        return data
+    }
     func authenticated(_ executable: String, _ arguments: [String], credentials: Credentials) throws {
         _ = try run(executable, arguments, input: Data((credentials.username + "\n" + credentials.password + "\n").utf8))
     }
@@ -249,7 +258,7 @@ func posixRead(_ fd: Int32, maxBytes: Int = 4096) throws -> Data? {
     }
 }
 
-func posixWriteAll(_ fd: Int32, data: Data) throws {
+func posixWriteAll(_ fd: Int32, data: Data, context: String = "Stream write") throws {
     try data.withUnsafeBytes { raw in
         guard let base = raw.baseAddress else { return }
         var offset = 0
@@ -257,12 +266,135 @@ func posixWriteAll(_ fd: Int32, data: Data) throws {
             let n = Darwin.write(fd, base.advanced(by: offset), raw.count - offset)
             if n > 0 { offset += n; continue }
             if n < 0 && errno == EINTR { continue }
-            throw InstallerError("Stream write failed (errno \(errno))")
+            let code = errno
+            let reason = String(cString: strerror(code))
+            throw InstallerError("\(context) failed: \(reason) (errno \(code))")
         }
     }
 }
 
+/// Buffers arbitrary streaming chunks (such as ZIP deflate output) into aligned
+/// blocks so raw macOS character block devices (/dev/rdisk*) never receive
+/// non-sector-aligned write() calls (which fail with EINVAL).
+final class AlignedDeviceWriter {
+    let path: String
+    let label: String
+    let alignment: Int
+    let chunkSize: Int
+    private var fd: Int32
+    private var buffer: Data
+    private(set) var bytesWritten: Int64 = 0
+
+    init(path: String, label: String, alignment: Int = 4096, chunkSize: Int = 1_048_576) throws {
+        try require(alignment > 0 && chunkSize >= alignment && chunkSize % alignment == 0, "Invalid raw device write alignment")
+        let opened = open(path, O_WRONLY | O_CLOEXEC)
+        if opened < 0 {
+            let code = errno
+            throw InstallerError("Could not open \(label) (\(path)) for writing: \(String(cString: strerror(code))) (errno \(code))")
+        }
+        self.path = path
+        self.label = label
+        self.alignment = alignment
+        self.chunkSize = chunkSize
+        self.fd = opened
+        self.buffer = Data()
+        self.buffer.reserveCapacity(chunkSize + alignment)
+    }
+
+    func write(_ data: Data) throws {
+        guard !data.isEmpty else { return }
+        buffer.append(data)
+        let fullCount = (buffer.count / chunkSize) * chunkSize
+        guard fullCount > 0 else { return }
+        var offset = 0
+        while offset < fullCount {
+            let block = Data(buffer[offset..<(offset + chunkSize)])
+            try posixWriteAll(fd, data: block, context: "Writing \(label) to \(path) at offset \(bytesWritten)")
+            bytesWritten += Int64(block.count)
+            offset += chunkSize
+        }
+        if fullCount == buffer.count {
+            buffer.removeAll(keepingCapacity: true)
+        } else {
+            buffer = Data(buffer[fullCount...])
+        }
+    }
+
+    func finish() throws {
+        if !buffer.isEmpty {
+            try require(buffer.count % alignment == 0, "Unaligned trailing data (\(buffer.count) bytes) while writing \(label) to \(path)")
+            try posixWriteAll(fd, data: buffer, context: "Writing \(label) to \(path) at offset \(bytesWritten)")
+            bytesWritten += Int64(buffer.count)
+            buffer.removeAll(keepingCapacity: false)
+        }
+        if fsync(fd) != 0 {
+            let code = errno
+            // Raw character block devices (/dev/rdisk*) bypass the buffer cache and
+            // may return EINVAL or ENOTSUP for fsync().
+            if code != EINVAL && code != ENOTSUP {
+                throw InstallerError("Syncing \(label) (\(path)) failed: \(String(cString: strerror(code))) (errno \(code))")
+            }
+        }
+        let closeResult = Darwin.close(fd)
+        fd = -1
+        if closeResult != 0 {
+            let code = errno
+            throw InstallerError("Closing \(label) (\(path)) failed: \(String(cString: strerror(code))) (errno \(code))")
+        }
+    }
+
+    deinit {
+        if fd >= 0 { _ = Darwin.close(fd) }
+    }
+}
+
 extension SystemCommands {
+    /// Run a command under a PTY so tools like `diskutil` flush real-time
+    /// progress lines and percentage updates instead of buffering to a file.
+    public func runStreaming(_ executable: String, _ arguments: [String], onOutput: @escaping (String) -> Void) throws -> Data {
+        var strings = ([executable] + arguments).map { strdup($0) }; strings.append(nil)
+        defer { for pointer in strings { free(pointer) } }
+        var fd: Int32 = -1
+        let pid = strings.withUnsafeMutableBufferPointer { argv in executable.withCString { gravity_spawn_pty($0, argv.baseAddress, &fd) } }
+        try require(pid > 0 && fd >= 0, "Could not start \(URL(fileURLWithPath: executable).lastPathComponent)")
+        _ = fcntl(fd, F_SETNOSIGPIPE, 1)
+        defer { close(fd) }
+        var collected = Data()
+        var pending = ""
+        var reaped = false
+        do {
+            while true {
+                let readable = gravity_poll_readable(fd, 250)
+                try require(readable >= 0, "\(URL(fileURLWithPath: executable).lastPathComponent) stream failed")
+                guard readable > 0 else { continue }
+                guard let chunk = try posixRead(fd, maxBytes: 4096) else { continue }
+                if chunk.isEmpty { break }
+                if collected.count < 262_144 {
+                    collected.append(chunk)
+                } else {
+                    collected = Data(collected.suffix(131_072)) + chunk
+                }
+                pending += String(decoding: chunk, as: UTF8.self)
+                while let sep = pending.firstIndex(where: { $0 == "\n" || $0 == "\r" }) {
+                    let segment = String(pending[..<sep])
+                    pending.removeSubrange(...sep)
+                    if !segment.isEmpty { onOutput(segment) }
+                }
+            }
+            if !pending.isEmpty { onOutput(pending) }
+            let result = gravity_wait_pty(pid)
+            reaped = true
+            if result != 0 {
+                let detail = String(decoding: collected.suffix(131_072), as: UTF8.self)
+                throw InstallerError("\(URL(fileURLWithPath: executable).lastPathComponent) failed (\(result)). \(detail)")
+            }
+            return collected
+        } catch {
+            if !reaped { kill(pid, SIGTERM); _ = gravity_wait_pty(pid) }
+            throw error
+        }
+    }
+
     /// fork/exec under a controlling PTY. Passwords are sent only while ECHO is off.
     /// bputil/kmutil confirmations are answered from their text prompts.
     public func authenticated(_ executable: String, _ arguments: [String], credentials: Credentials) throws {

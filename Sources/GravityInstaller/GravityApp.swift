@@ -129,10 +129,37 @@ private typealias T = InstallerTheme
                 }
             }
         case .failure:
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: 20) {
                 heading(model.failureTitle, model.error ?? "An unexpected error occurred.")
-                if model.changesMayHaveStarted { note("Disk changes may have started. Keep the error details; a completed first stage can be resumed using Repair.", icon: "exclamationmark.triangle") }
-                if !model.details.isEmpty { Text(model.details.joined(separator: "\n")).font(T.mono(11)).textSelection(.enabled) }
+                if model.changesMayHaveStarted {
+                    note("How to recover",
+                         detail: "Your macOS files and apps were not touched. Click “Check This Mac Again” below — if an incomplete Gravity Linux installation was created, choose Uninstall to remove its partitions and return the space to macOS, then try again. Full log: /var/log/gravity-installer.log",
+                         icon: "exclamationmark.triangle")
+                }
+                if !model.details.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Installation log").font(T.font(12, .medium)).foregroundStyle(T.muted)
+                            Spacer()
+                            Button("Copy Details") {
+                                let text = ([model.failureTitle, model.error ?? ""] + model.details).filter { !$0.isEmpty }.joined(separator: "\n")
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(text, forType: .string)
+                            }.buttonStyle(.plain).font(T.font(12)).foregroundStyle(T.accent)
+                        }
+                        ScrollView {
+                            Text(model.details.joined(separator: "\n"))
+                                .font(T.mono(11))
+                                .foregroundStyle(T.muted)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(12)
+                        }
+                        .frame(maxHeight: 160)
+                        .background(T.surface, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                }
+                Spacer(minLength: 0)
             }
         case .removed:
             heading("Gravity Linux was removed", "macOS is the default startup volume again. The adjacent free space has been returned to macOS.")

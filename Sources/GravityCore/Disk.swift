@@ -106,6 +106,14 @@ final class DiskManager {
     private(set) var list: [String: [String: Any]] = [:], disks: [String: [String: Any]] = [:], containers: [String: [String: Any]] = [:]
     init(commands: CommandRunning) { self.commands = commands }
     @discardableResult func action(_ args: [String]) throws -> Data { try commands.run("/usr/sbin/diskutil", args, input: nil) }
+    func resizeContainer(_ device: String, to sizeBytes: Int64, onProgress: @escaping (Double, String?) -> Void) throws {
+        var parser = ResizeProgressParser()
+        _ = try commands.runStreaming("/usr/sbin/diskutil", ["apfs", "resizeContainer", device, String(sizeBytes)]) { line in
+            if let update = parser.ingest(line) {
+                onProgress(update.fraction, update.detail)
+            }
+        }
+    }
     func get(_ args: [String]) throws -> [String: Any] { try plist(action(args)) }
     func refresh() throws {
         list = [:]; disks = [:]; containers = [:]
@@ -298,5 +306,113 @@ final class DiskManager {
         let hardMinimum = int(limits["MinimumSizeNoGuard"] ?? limits["MinimumSizePreferred"])
         let minimum = alignUp(max(alignUp(total - free + reserveBytes + workingBufferBytes), alignUp(hardMinimum + workingBufferBytes)))
         return max(0, alignDown(total - minimum))
+    }
+}
+
+/// Parses live `diskutil apfs resizeContainer` PTY output into monotonic
+/// progress fractions and readable phase details.
+struct ResizeProgressParser {
+    private enum Phase { case starting, verifying, shrinking, partitioning, finished }
+    private var phase: Phase = .starting
+    private(set) var fraction: Double = 0.02
+    private(set) var detail: String? = "Starting APFS resize"
+    private var lastReportedFraction: Double = 0.02
+    private var lastReportedDetail: String? = "Starting APFS resize"
+
+    mutating func ingest(_ rawLine: String) -> (fraction: Double, detail: String?)? {
+        let cleaned = rawLine.replacingOccurrences(of: #"\u{001B}\[[0-9;]*[A-Za-z]"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        let lower = cleaned.lowercased()
+
+        var candidateFraction = fraction
+        var candidateDetail = detail
+
+        if lower.contains("started apfs operation") || lower.contains("aligning shrink delta") || lower.contains("determined the minimum size") {
+            candidateFraction = max(candidateFraction, 0.04)
+            candidateDetail = "Preparing APFS resize"
+        } else if lower.contains("verifying storage system") || lower.contains("performing fsck_apfs") {
+            phase = .verifying
+            candidateFraction = max(candidateFraction, 0.08)
+            candidateDetail = "Verifying storage system"
+        } else if lower.contains("checking the container superblock") || lower.contains("checking the checkpoint") {
+            phase = .verifying
+            candidateFraction = max(candidateFraction, 0.12)
+            candidateDetail = "Checking APFS container"
+        } else if lower.contains("checking the space manager") {
+            phase = .verifying
+            candidateFraction = max(candidateFraction, 0.18)
+            candidateDetail = "Checking space manager"
+        } else if lower.contains("checking the object map") {
+            phase = .verifying
+            candidateFraction = max(candidateFraction, 0.24)
+            candidateDetail = "Checking object map"
+        } else if lower.contains("checking volume") || lower.contains("checking the apfs volume superblock") {
+            phase = .verifying
+            candidateFraction = max(candidateFraction, 0.30)
+            candidateDetail = "Checking macOS volumes"
+        } else if lower.contains("checking the fsroot tree") {
+            phase = .verifying
+            candidateFraction = max(candidateFraction, 0.38)
+            candidateDetail = "Checking file system tree"
+        } else if lower.contains("checking the extent ref tree") {
+            phase = .verifying
+            candidateFraction = max(candidateFraction, 0.45)
+            candidateDetail = "Checking extent map"
+        } else if lower.contains("verifying allocated space") {
+            phase = .verifying
+            candidateFraction = max(candidateFraction, 0.50)
+            candidateDetail = "Verifying allocated space"
+        } else if lower.contains("storage system check exit code is 0") {
+            phase = .verifying
+            candidateFraction = max(candidateFraction, 0.55)
+            candidateDetail = "Storage check complete"
+        } else if lower.contains("shrinking apfs physical store") {
+            phase = .shrinking
+            candidateFraction = max(candidateFraction, 0.58)
+            candidateDetail = "Shrinking APFS container"
+        } else if lower.contains("shrinking apfs data structures") {
+            phase = .shrinking
+            candidateFraction = max(candidateFraction, 0.62)
+            candidateDetail = "Shrinking APFS data structures"
+        } else if lower.contains("shrinking partition") {
+            phase = .partitioning
+            candidateFraction = max(candidateFraction, 0.90)
+            candidateDetail = "Shrinking partition"
+        } else if lower.contains("modifying partition map") {
+            phase = .partitioning
+            candidateFraction = max(candidateFraction, 0.95)
+            candidateDetail = "Updating partition map"
+        } else if lower.contains("finished apfs operation") {
+            phase = .finished
+            candidateFraction = 1.0
+            candidateDetail = "Complete"
+        }
+
+        if let range = cleaned.range(of: #"\b([0-9]{1,3})%"#, options: .regularExpression) {
+            let digits = cleaned[range].dropLast()
+            if let pct = Double(digits), pct >= 0 && pct <= 100 {
+                let p = pct / 100.0
+                let mapped: Double
+                switch phase {
+                case .starting: mapped = 0.04 + 0.90 * p
+                case .verifying: mapped = 0.08 + 0.47 * p
+                case .shrinking: mapped = 0.60 + 0.30 * p
+                case .partitioning: mapped = 0.90 + 0.09 * p
+                case .finished: mapped = 1.0
+                }
+                candidateFraction = max(candidateFraction, min(0.99, mapped))
+            }
+        }
+
+        fraction = min(1.0, max(fraction, candidateFraction))
+        detail = candidateDetail
+
+        if abs(fraction - lastReportedFraction) >= 0.01 || detail != lastReportedDetail {
+            lastReportedFraction = fraction
+            lastReportedDetail = detail
+            return (fraction, detail)
+        }
+        return nil
     }
 }

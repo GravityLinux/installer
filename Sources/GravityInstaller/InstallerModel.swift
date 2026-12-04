@@ -37,6 +37,7 @@ enum Screen: Int { case checking = -1, welcome, storage, software, review, insta
     var engine: InstallerSession!
     var lastStep: InstallStep?
     var lastOperationTitle: String?
+    var lastOperationDetail: String?
     private var initialConfigurationError: String?
 
     init(launch: LaunchOptions? = nil) {
@@ -87,9 +88,9 @@ enum Screen: Int { case checking = -1, welcome, storage, software, review, insta
 
     func receive(_ event: InstallEvent) {
         progress = event
-        if lastStep != event.step || lastOperationTitle != event.title {
+        if lastStep != event.step || lastOperationTitle != event.title || lastOperationDetail != event.detail {
             details.append(event.title + (event.detail.map { ": " + $0 } ?? ""))
-            lastStep = event.step; lastOperationTitle = event.title
+            lastStep = event.step; lastOperationTitle = event.title; lastOperationDetail = event.detail
             if details.count > 300 { details.removeFirst() }
         }
     }
@@ -219,7 +220,7 @@ enum Screen: Int { case checking = -1, welcome, storage, software, review, insta
     func install() async {
         guard !busy else { return }
         let auth = Credentials(username: username, password: password)
-        password = ""; credentialsSheet = false; screen = .installing; busy = true; details = []; lastStep = nil
+        password = ""; credentialsSheet = false; screen = .installing; busy = true; details = []; lastStep = nil; lastOperationTitle = nil; lastOperationDetail = nil
         changesMayHaveStarted = false
         failureTitle = stage2 != nil ? "Couldn’t finish installation" : maintenance != nil ? "Maintenance stopped" : "Installation stopped"
         progress = InstallEvent(.inspecting, help: "Authorizing this operation with the administrator login you provided.", title: "Authorizing installation")

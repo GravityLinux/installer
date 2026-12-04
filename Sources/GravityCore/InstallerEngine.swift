@@ -312,8 +312,27 @@ private final class EngineState: @unchecked Sendable {
     private func validate(_ credentials: Credentials, _ current: InstalledOS) throws {
         try require(current.administrators.contains(credentials.username) && !credentials.password.isEmpty && !credentials.password.contains("\n") && !credentials.password.contains("\0"), "Enter a valid macOS machine-owner administrator login")
         if !current.stub {
-            try commands.authenticated("/usr/bin/dscl", ["/Local/Default", "-authonly", credentials.username], credentials: credentials)
+            do {
+                try commands.authenticated("/usr/bin/dscl", ["/Local/Default", "-authonly", credentials.username], credentials: credentials)
+            } catch {
+                throw InstallerError("Incorrect macOS administrator password for \(credentials.username). Check your password and try again.")
+            }
         }
+    }
+
+    private func describeFailure(_ error: Error) -> String {
+        let context = log.lastContext
+        let message: String
+        if let installerError = error as? InstallerError {
+            message = installerError.message
+        } else {
+            let ns = error as NSError
+            let detail = ns.localizedFailureReason ?? ns.localizedDescription
+            message = "\(detail) (\(ns.domain) code \(ns.code))"
+        }
+        let full = context.map { "Failed during \($0): \(message)" } ?? message
+        log.failure(full)
+        return full
     }
 
     func install(planID: String, credentials: Credentials) throws {
@@ -398,8 +417,10 @@ private final class EngineState: @unchecked Sendable {
             var after = selected.name
             if let macOSBytes = target.resizedMacOSBytes(for: plan.selection.bytes) {
                 didBeginMutation = true
-                events(InstallEvent(.resize))
-                _ = try fresh.disk.action(["apfs", "resizeContainer", selected.name, String(macOSBytes)])
+                events(InstallEvent(.resize, fraction: 0.02, detail: "Starting APFS resize"))
+                try fresh.disk.resizeContainer(selected.name, to: macOSBytes) { fraction, detail in
+                    self.events(InstallEvent(.resize, fraction: fraction, detail: detail))
+                }
                 try fresh.disk.refresh()
                 guard let free = try fresh.disk.partitions(fresh.name).first(where: { $0.free && $0.name == selected.name }) else { throw InstallerError("Resize completed but no adjacent free space was found; check the disk before continuing") }
                 try require(free.size >= plan.selection.bytes, "The freed space is smaller than the reviewed installation")
@@ -452,9 +473,9 @@ private final class EngineState: @unchecked Sendable {
                     let help = configuration.bypassImageChecks ? "Writing the selected Linux image. Image checksum verification was disabled in Developer Options." : nil
                     events(InstallEvent(.systemImage, detail: partition.name, help: help)); let entry = try archive.entry(image)
                     try require(entry.size <= part.size && entry.size % 4096 == 0, "Linux image exceeds its partition or is not aligned to 4 KiB")
-                    let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: "/dev/r" + part.name)); defer { try? handle.close() }
-                    try archive.stream(entry, progress: { self.events(InstallEvent(.systemImage, fraction: $0, detail: partition.name, help: help)) }) { try handle.write(contentsOf: $0) }
-                    try handle.synchronize()
+                    let writer = try AlignedDeviceWriter(path: "/dev/r" + part.name, label: partition.name)
+                    try archive.stream(entry, progress: { self.events(InstallEvent(.systemImage, fraction: $0, detail: partition.name, help: help)) }) { try writer.write($0) }
+                    try writer.finish()
                 }
                 if let source = partition.source, let archive {
                     events(InstallEvent(.systemFiles, detail: partition.name)); try archive.extractTree(source, to: fresh.disk.mount(part.name))
@@ -496,7 +517,7 @@ private final class EngineState: @unchecked Sendable {
             for dest in idata { if let url = log.url { try copy(url, dest.appending("installer.log")) } }
             events(InstallEvent(.restart, fraction: 1))
         } catch {
-            throw InstallerError(error.localizedDescription, didBeginMutation: didBeginMutation)
+            throw InstallerError(describeFailure(error), didBeginMutation: didBeginMutation)
         }
     }
 
@@ -675,7 +696,7 @@ private final class EngineState: @unchecked Sendable {
                 _ = try scan.disk.action(["apfs", "resizeContainer", macOS.name, "0"])
                 return
             } catch {
-                throw InstallerError(error.localizedDescription, didBeginMutation: true)
+                throw InstallerError(describeFailure(error), didBeginMutation: true)
             }
         }
 
