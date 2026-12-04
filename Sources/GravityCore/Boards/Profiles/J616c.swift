@@ -12,5 +12,5 @@ enum J616c {
         presentation: BoardPresentation(marketingName: "16-inch MacBook Pro with M4 Max", symbol: "laptopcomputer", status: "Alpha",
             notes: "",
             powerButtonHelp: "Hold the power button at the top-right of the keyboard until startup options appear.",
-            postInstallNote: "Good to know in this alpha: sleep doesn’t work yet, so shut down when you’re done."))
+            postInstallNote: "This is an alpha release and has not been extensively tested yet. Expect rough edges and report any issues you run into."))
 }
