@@ -218,7 +218,13 @@ private typealias T = InstallerTheme
                 }
             }
             if model.busy { HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Checking available images…").font(T.font(13)).foregroundStyle(T.muted) } }
-            else if let loadError = model.softwareLoadError { Text("Couldn’t load available images from the CDN: \(loadError)").font(T.font(13)).foregroundStyle(T.muted) }
+            else if let loadError = model.softwareLoadError {
+                HStack(spacing: 12) {
+                    Text("Couldn’t load available images from the CDN: \(loadError)").font(T.font(13)).foregroundStyle(T.muted)
+                    Spacer(minLength: 0)
+                    PillButton(title: "Try Again") { Task { await model.chooseSoftware() } }
+                }
+            }
             else if (model.inspection?.software.isEmpty ?? true) { Text("No compatible images are currently available from the CDN for this board.").font(T.font(13)).foregroundStyle(T.muted) }
             if model.software != nil && !model.validAllocation {
                 Text(model.insufficientCapacity ? "You need more space on this Mac for this image." : "Go back and give Gravity Linux at least \(sizeText(model.requiredInstallBytes)).").font(T.font(13)).foregroundStyle(T.muted)

@@ -150,20 +150,26 @@ private final class EngineState: @unchecked Sendable {
         }
     }
 
-    private func targets(_ scan: Scan) throws -> [StorageTarget] {
+    private func upfrontWorkingBufferBytes(for board: BoardProfile) -> Int64 {
+        let cache = configuration.downloadCache != nil ? InstallPreflight.estimatedDownloadCacheBufferBytes : 0
+        return board.restore.temporaryWorkingSpaceBytes + cache
+    }
+
+    private func targets(_ scan: Scan, workingBufferBytes: Int64) throws -> [StorageTarget] {
         var result: [StorageTarget] = []
         var includedFree: String?
         for (index, part) in scan.partitions.enumerated() where part.uuid == scan.current.partition.uuid {
             let adjacent = scan.partitions.indices.contains(index + 1) && scan.partitions[index + 1].free ? scan.partitions[index + 1] : nil
             let existing = adjacent.map { alignDown($0.size) } ?? 0
             includedFree = adjacent?.id
-            let maximum = existing + (try scan.disk.maximumResize(part, reserveBytes: scan.board.storage.macOSReserveBytes))
+            let maximum = existing + (try scan.disk.maximumResize(part, reserveBytes: scan.board.storage.macOSReserveBytes, workingBufferBytes: workingBufferBytes))
             let free = int(part.container["CapacityFree"])
             var target = StorageTarget(id: part.id, name: scan.current.label, kind: "resize", totalBytes: part.size, freeBytes: free, maximumBytes: maximum)
             target.existingFreeBytes = existing
             if maximum < scan.board.storage.stubBytes {
-                target.unavailableReason = free < scan.board.storage.macOSReserveBytes
-                    ? "macOS has \(sizeText(free)) free. At least \(sizeText(scan.board.storage.macOSReserveBytes)) must remain free after shrinking. Free space in macOS to enable this option."
+                let requiredFree = scan.board.storage.macOSReserveBytes + workingBufferBytes
+                target.unavailableReason = free < requiredFree
+                    ? "macOS has \(sizeText(free)) free. At least \(sizeText(requiredFree)) must remain free to keep macOS running and stage recovery files. Free space in macOS to enable this option."
                     : "APFS cannot currently shrink this volume enough for an installation. Free space or review local snapshots, then check again."
             } else if scan.system.bootMode == "macOS", existing < scan.board.storage.stubBytes,
                       let snapshots = try? InstallPreflight.timeMachineLocalSnapshots(commands: commands),
@@ -234,7 +240,7 @@ private final class EngineState: @unchecked Sendable {
             bootMode: scan.system.bootMode,
             administrator: scan.system.loginUser.isEmpty ? scan.current.administrators[0] : scan.system.loginUser,
             administrators: scan.current.administrators,
-            targets: try targets(scan),
+            targets: try targets(scan, workingBufferBytes: upfrontWorkingBufferBytes(for: scan.board) + InstallPreflight.backgroundWriteMarginBytes),
             software: [],
             existing: existing,
             board: scan.board.presentation,
@@ -260,7 +266,7 @@ private final class EngineState: @unchecked Sendable {
             plans[plan.id] = (plan, "demo"); return plan
         }
         let scan = try scan(readOnly: true)
-        guard let target = try targets(scan).first(where: { $0.id == selection.targetID }), let template = templates[selection.softwareID], selection.softwareID.hasPrefix(scan.board.id + ":") else {
+        guard let target = try targets(scan, workingBufferBytes: upfrontWorkingBufferBytes(for: scan.board)).first(where: { $0.id == selection.targetID }), let template = templates[selection.softwareID], selection.softwareID.hasPrefix(scan.board.id + ":") else {
             throw InstallerError("Your selection changed; check this Mac again")
         }
         var plan = try makePlan(selection, target: target, software: template.software(id: selection.softwareID, storage: scan.board.storage), expandable: template.expandable, layoutBytes: scan.board.storage.stubBytes + template.minimum)
@@ -330,7 +336,7 @@ private final class EngineState: @unchecked Sendable {
         try validate(credentials, first.current)
 
         guard let selectedFirst = first.partitions.first(where: { $0.id == plan.selection.targetID }),
-              let targetFirst = try targets(first).first(where: { $0.id == selectedFirst.id }) else {
+              let targetFirst = try targets(first, workingBufferBytes: upfrontWorkingBufferBytes(for: first.board)).first(where: { $0.id == selectedFirst.id }) else {
             throw InstallerError("Selected space no longer exists")
         }
         try require(plan.selection.bytes <= targetFirst.maximumBytes, "Available space changed; review a smaller installation")
@@ -363,18 +369,21 @@ private final class EngineState: @unchecked Sendable {
 
         let stub = try StubInstaller(system: first.system, disk: first.disk, board: first.board, resources: configuration.resourceDirectory, app: app, events: events, downloadCache: configuration.downloadCache)
         let fresh = try scan(); try require(fresh.fingerprint == fingerprint, "Disk layout changed during downloads; review a new plan")
-        guard let selected = fresh.partitions.first(where: { $0.id == plan.selection.targetID }), let target = try targets(fresh).first(where: { $0.id == selected.id }) else { throw InstallerError("Selected space no longer exists") }
+        let pendingCache = try InstallPreflight.pendingRemotePackageCacheBytes(
+            template: template,
+            archive: archive,
+            packageURL: packageURL,
+            hasCache: configuration.downloadCache != nil
+        )
+        guard let selected = fresh.partitions.first(where: { $0.id == plan.selection.targetID }),
+              let target = try targets(fresh, workingBufferBytes: InstallPreflight.minimumRetainedWorkingSpaceBytes + pendingCache).first(where: { $0.id == selected.id }) else {
+            throw InstallerError("Selected space no longer exists")
+        }
         try require(plan.selection.bytes <= target.maximumBytes, "Available space changed; review a smaller installation")
         let shrinkFromFresh = target.shrinkBytes(for: plan.selection.bytes)
         if shrinkFromFresh > 0 {
             try InstallPreflight.validateTimeMachineSnapshots(commands: commands)
             try InstallPreflight.validateFileVaultConversion(container: selected.container, commands: commands)
-            let pendingCache = try InstallPreflight.pendingRemotePackageCacheBytes(
-                template: template,
-                archive: archive,
-                packageURL: packageURL,
-                hasCache: configuration.downloadCache != nil
-            )
             try InstallPreflight.validateMacOSWorkingHeadroom(
                 macOSFreeBytes: target.freeBytes,
                 shrinkBytes: shrinkFromFresh,
@@ -543,8 +552,9 @@ private final class EngineState: @unchecked Sendable {
                      recommendedBytes: board.storage.minimumLinuxBytes, developer: false, mode: $0.offset == 4 ? .uefi : .linux)
         }.filter { board.installationModes.contains($0.mode) }
         if configuration.developer { software.append(try SoftwareTemplate.bootloaderOnly.software(id: "demo-bootloader", storage: board.storage)) }
+        let demoWorking = upfrontWorkingBufferBytes(for: board) + InstallPreflight.backgroundWriteMarginBytes
         return Inspection(model: board.presentation.productNumber, bootMode: "macOS", administrator: "demo", administrators: ["demo"],
-            targets: [StorageTarget(id: "demo-storage", name: "Macintosh HD", kind: "resize", totalBytes: 494_000_000_000, freeBytes: 352_000_000_000, maximumBytes: alignDown(352_000_000_000 - board.storage.macOSReserveBytes))],
+            targets: [StorageTarget(id: "demo-storage", name: "Macintosh HD", kind: "resize", totalBytes: 494_000_000_000, freeBytes: 352_000_000_000, maximumBytes: alignDown(352_000_000_000 - board.storage.macOSReserveBytes - demoWorking))],
             software: software, existing: [], board: board.presentation, boardProfileID: board.id, macOSReserveBytes: board.storage.macOSReserveBytes,
             minimumInstallBytes: configuration.developer ? board.storage.stubBytes : board.storage.minimumLinuxBytes)
     }

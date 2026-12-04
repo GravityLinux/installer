@@ -69,6 +69,7 @@ final class HTTPRangeSource: RandomAccessSource {
         try require(url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1", "::1"].contains(url.host ?? "")), "Downloads require HTTPS")
         self.url = url
         let config = URLSessionConfiguration.ephemeral; config.timeoutIntervalForRequest = 30; config.timeoutIntervalForResource = 120
+        config.waitsForConnectivity = ReleaseCatalog.isLocalNetworkHost(url.host)
         self.session = session ?? URLSession(configuration: config, delegate: HTTPSRedirectDelegate(), delegateQueue: nil)
         var request = URLRequest(url: url); request.httpMethod = "HEAD"; request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         let (_, response) = try Self.request(request, session: self.session)

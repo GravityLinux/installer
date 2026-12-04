@@ -98,10 +98,14 @@ private final class ReadOnlyInspectionCommands: CommandRunning, @unchecked Senda
     #expect(smaller.changes.contains("Leave \(sizeText(1_048_576)) unallocated before Gravity Linux"))
     await #expect(throws: (any Error).self) { try await engine.plan(InstallSelection(targetID: target.id, softwareID: choices[0].id, bytes: 0)) }
     #expect(!commands.calls.contains { $0.0.hasSuffix("bputil") || $0.1.first == "mount" })
-    commands.capacityFree = 5_000_000_000
+    commands.capacityFree = 8_000_000_000
     let smallerMargin = try await engine.inspect()
     let shrinkable = try #require(smallerMargin.targets.first { $0.kind == "resize" })
     #expect(shrinkable.maximumBytes > shrinkable.unallocatedBytes)
+    commands.capacityFree = 5_000_000_000
+    let tightForWorkingSpace = try await engine.inspect()
+    let tightResize = try #require(tightForWorkingSpace.targets.first { $0.kind == "resize" })
+    #expect(tightResize.maximumBytes == tightResize.unallocatedBytes && tightResize.unavailableReason == nil)
     commands.capacityFree = 1_000_000_000
     let constrained = try await engine.inspect()
     let resize = try #require(constrained.targets.first { $0.kind == "resize" })

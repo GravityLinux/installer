@@ -20,6 +20,16 @@ private struct ResizeLimits: CommandRunning {
     #expect(available == alignDown(80_000_000_000 - alignUp(62_000_000_000)))
     #expect(alignDown(partition.size - available) - 60_000_000_000 >= margin)
     #expect(try DiskManager(commands: ResizeLimits(hard: partition.size, preferred: partition.size)).maximumResize(partition, reserveBytes: margin) == 0)
+
+    let working: Int64 = 5 * 1024 * 1024 * 1024
+    let withHardFloorAboveUsed = try DiskManager(commands: ResizeLimits(hard: 66_000_000_000, preferred: 72_000_000_000))
+        .maximumResize(partition, reserveBytes: margin, workingBufferBytes: working)
+    #expect(withHardFloorAboveUsed == alignDown(80_000_000_000 - alignUp(66_000_000_000 + working)))
+    #expect(ReleaseCatalog.isLocalNetworkHost("10.0.0.246"))
+    #expect(ReleaseCatalog.isLocalNetworkHost("192.168.1.5"))
+    #expect(ReleaseCatalog.isLocalNetworkHost("172.16.0.1"))
+    #expect(ReleaseCatalog.isLocalNetworkHost("macbook.local"))
+    #expect(!ReleaseCatalog.isLocalNetworkHost("cdn.gravitylinux.org"))
 }
 @Test func allocationShrinksMacOSOnlyAfterUsingExistingSpace() {
     let existing = alignDown(80_000_000_000), extra = alignDown(10_000_000_000)

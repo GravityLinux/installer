@@ -12,6 +12,7 @@ enum Stage1Download {
         events(InstallEvent(.stage1, detail: url.lastPathComponent))
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 30; configuration.timeoutIntervalForResource = 60
+        configuration.waitsForConnectivity = ReleaseCatalog.isLocalNetworkHost(url.host)
         let owned = session == nil
         let session = session ?? URLSession(configuration: configuration)
         defer { if owned { session.invalidateAndCancel() } }

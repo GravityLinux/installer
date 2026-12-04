@@ -11,5 +11,6 @@
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>CFBundleIconFile</key><string>Gravity.icns</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSLocalNetworkUsageDescription</key><string>Gravity Installer connects to a local network server when a custom CDN URL is configured in Developer Options.</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>

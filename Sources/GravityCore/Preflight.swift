@@ -3,6 +3,7 @@ import Foundation
 
 enum InstallPreflight {
     static let minimumRetainedWorkingSpaceBytes: Int64 = 1 * 1024 * 1024 * 1024
+    static let backgroundWriteMarginBytes: Int64 = 1 * 1024 * 1024 * 1024
     static let estimatedDownloadCacheBufferBytes: Int64 = 3 * 1024 * 1024 * 1024
 
     static func timeMachineLocalSnapshots(commands: CommandRunning) throws -> [String] {
