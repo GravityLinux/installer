@@ -671,7 +671,7 @@ private final class EngineState: @unchecked Sendable {
         if plan.operation == .uninstall {
             let parts = try uninstallPartitions(os, resources: os.resources, scan: scan)
             try require(scan.system.bootMode == "macOS", "Uninstall must be run from macOS")
-            events(InstallEvent(.defaultBoot))
+            events(InstallEvent(.defaultBoot, title: "Restoring macOS as startup disk"))
             _ = try commands.run("/usr/sbin/bless", ["--setBoot", "--device", "/dev/" + scan.current.systemDevice, "--user", credentials.username, "--stdinpass"], input: Data(credentials.password.utf8))
             do {
                 for part in parts.reversed() {
@@ -683,9 +683,16 @@ private final class EngineState: @unchecked Sendable {
                     if target.type == "Apple_APFS" {
                         _ = try scan.disk.action(["apfs", "deleteContainer", target.name])
                         try scan.disk.refresh()
-                        let converted = try scan.disk.partitions(scan.name).filter { !$0.free && $0.offset == target.offset && $0.size == target.size }
-                        try require(converted.count == 1, "Could not identify the deleted APFS container's replacement partition")
-                        target = converted[0]
+                        let afterDelete = try scan.disk.partitions(scan.name)
+                        let converted = afterDelete.filter { !$0.free && $0.offset == target.offset && $0.size == target.size }
+                        if converted.count == 1 {
+                            target = converted[0]
+                        } else if converted.isEmpty && afterDelete.contains(where: { $0.free && $0.offset <= target.offset && ($0.offset + $0.size) >= (target.offset + target.size) }) {
+                            // Modern macOS `apfs deleteContainer` removes the partition directly to free space.
+                            continue
+                        } else {
+                            throw InstallerError("Could not verify removal of the deleted APFS container")
+                        }
                     }
                     _ = try scan.disk.action(["eraseVolume", "free", "none", target.name])
                 }
