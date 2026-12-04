@@ -125,7 +125,7 @@ recovery runs as root and accepts the paired macOS administrator's credentials.
 1TR is a new boot session and asks once again. Passwords are never written to
 arguments, environment variables, state files or logs.
 
-During Gathering Information, j773g (M4) and j700 (A18 Pro) require system
+During Gathering Information, j773g and j713 (M4), and j700 (A18 Pro), require system
 firmware from macOS 26.6.2 or later. Inspection reads `ProductVersion` from
 `/System/Volumes/iSCPreboot/SFR/current/SystemVersion.plist`, independently of
 the running macOS version and the restore used for the stub. Older, missing or
@@ -162,11 +162,16 @@ without fetching image metadata; call `listSoftware` on entering software
 selection, then `plan` and `install`. The privileged process checks the selected
 CDN entry again before changing the disk. The TUI follows the same sequence.
 
-Developer Options offers a custom CDN, Stable/Nightly image channels, explicit
+Developer Options offers a custom CDN, Stable/Experimental image channels, explicit
 experimental-board access, Linux-image CRC bypass, detailed logging and local
 download retention. Apple recovery hashes, firmware validation, archive bounds
 and board identity checks always apply. Retained archive ranges are private to
 this Mac and reused only when the server validator and length still match.
+Both image channels read the same live catalog: an `os_list` entry with
+`"experimental": true` appears only on Experimental; an omitted or false flag
+appears on Stable. Old saved Nightly selections are accepted as Experimental.
+The TUI/API equivalent is `--developer --image-channel experimental`; the choice
+is also passed to the privileged install worker. No extra CDN endpoint is needed.
 The partition slider represents the macOS/Linux boundary across their combined
 space. With no unallocated space it starts at the far right with Linux at zero.
 With adjacent unallocated space it starts proportionally at the current macOS
@@ -191,9 +196,19 @@ inventory. Board gating remains in place pending that design work.
 
 ## Board support and firmware qualification
 
-Boards use their product numbers throughout the app, API and source files:
-`j773g` is enabled normally; `j700` is experimental and requires developer mode.
-Its exact hardware match is `j700ap`, chip `0x8140`, board `0x64`.
+Boards use their product numbers throughout the app, API and source files.
+All ten M4-family boards except the iMacs have installer profiles: `j575c`,
+`j604`, `j614c`, `j614s`, `j616c`, `j616s`, `j713`, `j715`, `j773g` and
+`j773s`. The existing `j700` Neo profile is retained. Only `j773g`, `j700`
+and `j616c` retain the Alpha label; every other board is marked **Untested**
+in the GUI, TUI and shared presentation data. This records the requested
+hardware-testing status separately from successful IPSW extraction tests.
+`j623` and `j624` (both M4 iMacs) remain unsupported, including in developer mode.
+See [M4 board support](docs/m4-boards.md) for exact hardware identities, radio
+modules, extraction coverage and qualification commands.
+All M4 boards use the qualified 26.6.2 restore and require system firmware
+26.6.2 or later. The minimum running macOS version remains 26.5.
+The j700 hardware match is `j700ap`, chip `0x8140`, board `0x64`.
 Enable Developer Options and select Allow unsupported Macs in the GUI, or pass
 `--developer` in the TUI/CLI. This enables only compiled experimental profiles;
 an unknown board still needs its own profile and firmware qualification.
@@ -225,11 +240,32 @@ still need to match the board, and hardware support needs device qualification.
 Developer selection is saved for recovery finalization, so the second stage
 retains the choice made when installing.
 
+The j713 firmware loader is ported from the Python `air-j713` branch
+(`f54140e`). It includes all 22 Garden Wi-Fi firmware/configuration variants,
+both AMKOR and USI Bluetooth binaries and patch tables, the j713 trackpad, and
+the existing kernelcache ASMedia extraction. Its radio calibration is carried
+through the Apple device tree; it does not use the j773g factory-calibration
+collector or package ISP/ALS uploads or open firmware. Collection and saved
+archive rebuilds must produce the same firmware outputs. The Linux scripts
+consumer needs its matching `profiles/j713.py`, and CDN images must explicitly
+list `j713` in `supported_boards` (or `j713ap` in `supported_devices`).
+The port also preserves boot-variable extraction when the stage1 binary has
+the appended m1n1 boot logo, so repair and bootloader upgrades retain the EFI
+identifiers.
+
 The j700 collector packages MT7932 firmware, the MT793B B1 upload payload and
 IMX558 camera setfile. It archives factory BWC2 data, AID44 audio tuning and
 selected restore firmware for later rebuilds. Resident AOP/PMP/ISP/DCP/GPU
 firmware is supplied by the selected restore and iBoot, not uploaded by the
 installer firmware package.
+
+ISP table extraction uses one shared Swift collector, with format and SHA-256
+pins declared by each board. J700 reads `appleh16camerad` from local macOS and
+keeps the existing `neo-board-data/apple/isp_1925_03XX.dat` archive path used by
+the Linux scripts. The J616c template is also selected explicitly by the four Pro/Max laptop
+profiles; module-specific camera calibration remains separate.
+See [ISP extraction and qualification](docs/isp-data.md) for pins, provenance,
+and the hardware-independent extraction/rebuild test.
 
 The j700 loader reads its BWC2 factory record from
 `/System/Volumes/Hardware/FactoryData/System/Library/Caches/com.apple.factorydata`

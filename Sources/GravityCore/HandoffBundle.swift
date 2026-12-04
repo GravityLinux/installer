@@ -11,6 +11,8 @@ enum HandoffBundle {
         let system = try MacSystem(commands: commands), board = try boards.resolve(system.hardware, developer: developer)
         try SystemFirmware.validate(minimum: board.minimumSystemFirmware, commands: commands)
         try require(versionAtLeast(system.macOS, board.minimumMacOS), "Update macOS before collecting this board’s firmware")
+        let power = try PowerAssertion(reason: "Collecting Gravity Linux firmware")
+        defer { withExtendedLifetime(power) {} }
         let temp = try TemporaryDirectory(prefix: "gravity-handoff"), raw = temp.url.appending("raw")
         let output = temp.url.appending("output"), fud = temp.url.appending("fud_firmware")
         try mkdir(raw); try mkdir(output); try mkdir(fud)
@@ -19,30 +21,27 @@ enum HandoffBundle {
         let archive = try ZIPArchive(source), manifestURL = temp.url.appending("BuildManifest.plist")
         try archive.extract("BuildManifest.plist", to: manifestURL)
         let identity = try board.restore.selectIdentity(in: plist(manifestURL), hardware: system.hardware)
+        let kernel = try StubInstaller.extractManifestFirmwareInputs(
+            archive: archive,
+            identity: identity,
+            firmwareMachine: board.firmwareMachine,
+            fudDirectory: fud,
+            kernelDestination: temp.url.appending("kernelcache.saved")
+        )
         let image = try RecoveryImage(archive: archive, member: board.restore.member, profile: board.restore,
             commands: commands, validateFirmware: {
+                try AudioTunings.validate(deviceTree: system.tree)
                 try board.firmware.validateRecovery(FirmwareValidationContext(recovery: $0, hardware: system.hardware,
-                    resources: resources, deviceTree: system.tree, commands: commands), events: events)
+                    resources: resources, deviceTree: system.tree, fud: fud, kernel: kernel,
+                    requireHostAndRestoreInputs: true, commands: commands), events: events)
             }, events: events)
-        var copied = Set<String>(), kernel: URL?
-        for (name, entry) in dict(identity["Manifest"]).sorted(by: { $0.key < $1.key }) {
-            let info = dict(dict(entry)["Info"]), path = string(info["Path"])
-            try require(!path.hasPrefix("/") && !path.split(separator: "/").contains(".."), "Invalid restore firmware path")
-            if path.hasPrefix("kernelcache.") && kernel == nil {
-                let file = temp.url.appending("kernelcache.saved")
-                try archive.extract(path, to: file); kernel = file
-            }
-            guard info["IsFUDFirmware"] as? Bool == true, path.hasSuffix(".im4p") else { continue }
-            if copied.insert(path).inserted { try archive.extract(path, to: fud.appending(path)) }
-            let machine = fud.appending(board.firmwareMachine); try mkdir(machine)
-            try fm.createSymbolicLink(atPath: machine.appending(name + ".im4p").path, withDestinationPath: "../" + path)
-        }
         let mount = try MountedRecovery(image: image.url, commands: commands)
         let context = FirmwareCollectionContext(recovery: mount.url, fud: fud, kernel: kernel, raw: raw,
             deviceTree: system.tree, hardware: system.hardware, resources: resources,
             restore: fud, restoreIdentity: identity, commands: commands)
+        let alsTree = ALSCalibration.queryHostTree(commands: commands)
         try FirmwarePipeline.collect(board: board, hardware: system.hardware, context: context, destination: output,
-            archive: output.appending("all_firmware.tar.gz"), commands: commands, events: events)
+            archive: output.appending("all_firmware.tar.gz"), commands: commands, events: events, alsTree: alsTree)
         try mount.detach()
         // Linux's j773g extractor also needs the saved kernelcache alongside
         // all_firmware.tar.gz. Ordinary installations copy it via installerData.

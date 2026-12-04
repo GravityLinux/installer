@@ -24,6 +24,19 @@ final class LocalSource: RandomAccessSource {
 final class HTTPResult: @unchecked Sendable {
     var data: Data?; var response: URLResponse?; var error: Error?
 }
+private final class HTTPSRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        guard let target = newRequest.url else { completionHandler(nil); return }
+        if task.originalRequest?.url?.scheme == "https" && target.scheme != "https" {
+            completionHandler(nil); return
+        }
+        if (try? ReleaseCatalog.validateSource(target)) == nil {
+            completionHandler(nil); return
+        }
+        completionHandler(newRequest)
+    }
+}
 final class HTTPRangeSource: RandomAccessSource {
     let url: URL
     let size: Int64
@@ -33,6 +46,14 @@ final class HTTPRangeSource: RandomAccessSource {
     private var order: [Int64] = []
     private let blockSize: Int64 = 1_048_576
     private var diskCache: URL?
+    private static func validateResponseURL(_ response: HTTPURLResponse, for request: URLRequest) throws {
+        if let finalURL = response.url {
+            if request.url?.scheme == "https" {
+                try require(finalURL.scheme == "https", "Downloads require HTTPS")
+            }
+            try ReleaseCatalog.validateSource(finalURL)
+        }
+    }
     static func request(_ request: URLRequest, session: URLSession) throws -> (Data, HTTPURLResponse) {
         let result = HTTPResult(); let semaphore = DispatchSemaphore(value: 0)
         session.dataTask(with: request) { data, response, error in
@@ -41,13 +62,14 @@ final class HTTPRangeSource: RandomAccessSource {
         semaphore.wait()
         if let error = result.error { throw error }
         guard let response = result.response as? HTTPURLResponse else { throw InstallerError("Invalid HTTP response") }
+        try validateResponseURL(response, for: request)
         return (result.data ?? Data(), response)
     }
     init(_ url: URL, cacheDirectory: URL? = nil, session: URLSession? = nil) throws {
         try require(url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1", "::1"].contains(url.host ?? "")), "Downloads require HTTPS")
         self.url = url
         let config = URLSessionConfiguration.ephemeral; config.timeoutIntervalForRequest = 30; config.timeoutIntervalForResource = 120
-        self.session = session ?? URLSession(configuration: config)
+        self.session = session ?? URLSession(configuration: config, delegate: HTTPSRedirectDelegate(), delegateQueue: nil)
         var request = URLRequest(url: url); request.httpMethod = "HEAD"; request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         let (_, response) = try Self.request(request, session: self.session)
         guard response.statusCode == 200, let value = response.value(forHTTPHeaderField: "Content-Length"), let size = Int64(value), size > 0 else {
@@ -55,6 +77,7 @@ final class HTTPRangeSource: RandomAccessSource {
         }
         self.size = size; validator = response.value(forHTTPHeaderField: "ETag") ?? response.value(forHTTPHeaderField: "Last-Modified")
         if let cacheDirectory, let validator {
+            try? fm.createDirectory(at: cacheDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let directory = cacheDirectory.appendingPathComponent(Data((url.absoluteString + "\n" + validator + "\n" + String(size)).utf8).sha256, isDirectory: true)
             if (try? fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])) != nil { diskCache = directory }
         }
@@ -205,12 +228,15 @@ final class ZIPArchive {
                 var used = chunk.count - pos; var produced = 1_048_576; var buffer = Data(count: produced)
                 let result = chunk.withUnsafeBytes { input in
                     buffer.withUnsafeMutableBytes { out in
-                        gravity_inflate(state, input.bindMemory(to: UInt8.self).baseAddress!.advanced(by: pos), &used, out.bindMemory(to: UInt8.self).baseAddress!, &produced)
+                        let inPtr = used > 0 ? input.bindMemory(to: UInt8.self).baseAddress!.advanced(by: pos) : nil
+                        return gravity_inflate(state, inPtr, &used, out.bindMemory(to: UInt8.self).baseAddress!, &produced)
                     }
                 }
+                if result == -5 && pos == chunk.count && produced == 0 { break }
                 try require(result == 0 || result == 1, "Invalid ZIP deflate stream")
                 try require(used > 0 || produced > 0 || result == 1, "ZIP decoder made no progress")
-                pos += used; buffer.count = produced; try output(buffer)
+                pos += used; buffer.count = produced
+                if produced > 0 { try output(buffer) }
                 if result == 1 { ended = true; break }
                 if pos == chunk.count && produced < 1_048_576 { break }
             } while true
@@ -218,29 +244,111 @@ final class ZIPArchive {
         }
         try require(ended && written == entry.size && (!verifyCRC || crc == entry.crc), "ZIP member size or CRC mismatch: \(entry.name)")
     }
+    private static func safeFileMode(for mode: UInt64) -> mode_t {
+        mode == 0 ? 0o644 : mode_t(mode & 0o755)
+    }
+    private static func validatedRelativeComponents(_ relative: String, allowDirectory: Bool) throws -> [String] {
+        try require(!relative.isEmpty && !relative.hasPrefix("/") && !relative.contains("\0") && !relative.contains("\\"), "Unsafe ZIP path")
+        let trimmed = allowDirectory && relative.hasSuffix("/") ? String(relative.dropLast()) : relative
+        let parts = trimmed.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        try require(!parts.isEmpty && parts.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }, "Unsafe ZIP path")
+        return parts
+    }
+    private static func validatedSymlinkDestination(_ link: String, parentComponents: [String]) throws {
+        try require(!link.isEmpty && !link.hasPrefix("/") && !link.contains("\0") && !link.contains("\\"), "Unsafe ZIP symlink")
+        var stack = parentComponents
+        for part in link.split(separator: "/", omittingEmptySubsequences: false) {
+            if part.isEmpty || part == "." { continue }
+            if part == ".." {
+                try require(!stack.isEmpty, "Unsafe ZIP symlink")
+                stack.removeLast()
+            } else {
+                stack.append(String(part))
+            }
+        }
+    }
+    private static func ensureSafeDirectoryPath(_ components: [String], under realRoot: URL) throws -> URL {
+        var current = realRoot
+        for component in components {
+            current = current.appendingPathComponent(component, isDirectory: true)
+            var st = stat()
+            if lstat(current.path, &st) == 0 {
+                try require((st.st_mode & S_IFMT) == S_IFDIR, "ZIP path traverses a non-directory or symbolic link")
+            } else if errno == ENOENT {
+                try require(Darwin.mkdir(current.path, 0o755) == 0, "Could not create archive directory (errno \(errno))")
+            } else {
+                throw InstallerError("Could not inspect archive destination directory (errno \(errno))")
+            }
+            let resolved = current.resolvingSymlinksInPath().standardizedFileURL
+            try require(resolved.path == realRoot.path || resolved.path.hasPrefix(realRoot.path + "/"), "ZIP path escapes destination")
+        }
+        return current
+    }
+    private func extractEntry(_ entry: ZIPEntry, to destination: URL, progress: ((Double) -> Void)? = nil) throws {
+        var st = stat()
+        if lstat(destination.path, &st) == 0 {
+            try require((st.st_mode & S_IFMT) == S_IFREG, "Cannot extract file over symbolic link or directory")
+        }
+        let fd = open(destination.path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        try require(fd >= 0, "Could not create \(destination.lastPathComponent) safely (errno \(errno))")
+        defer { close(fd) }
+        try stream(entry, progress: progress) { try posixWriteAll(fd, data: $0) }
+        _ = fchmod(fd, Self.safeFileMode(for: entry.mode))
+    }
     func extract(_ name: String, to destination: URL, progress: ((Double) -> Void)? = nil) throws {
-        let entry = try entry(name); try mkdir(destination.deletingLastPathComponent())
-        fm.createFile(atPath: destination.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: destination); defer { try? handle.close() }
-        try stream(entry, progress: progress) { try handle.write(contentsOf: $0) }
+        let entry = try entry(name)
+        let parent = destination.deletingLastPathComponent()
+        try mkdir(parent)
+        let realParent = parent.resolvingSymlinksInPath().standardizedFileURL
+        try extractEntry(entry, to: realParent.appendingPathComponent(destination.lastPathComponent), progress: progress)
+    }
+    func validateTree(_ prefix: String) throws {
+        let normalizedPrefix = prefix.hasSuffix("/") ? prefix : prefix + "/"
+        let matched = entries.filter { $0.name.hasPrefix(normalizedPrefix) }
+        try require(!matched.isEmpty, "Missing archive tree: \(prefix)")
+        for entry in matched {
+            let relative = String(entry.name.dropFirst(normalizedPrefix.count))
+            if relative.isEmpty {
+                try require(entry.isDirectory, "Archive tree prefix is a file, not a directory: \(prefix)")
+                continue
+            }
+            let components = try Self.validatedRelativeComponents(relative, allowDirectory: entry.isDirectory)
+            if entry.isSymlink {
+                let link = String(decoding: try data(entry.name, limit: 4096), as: UTF8.self)
+                try Self.validatedSymlinkDestination(link, parentComponents: Array(components.dropLast()))
+            }
+        }
     }
     func extractTree(_ prefix: String, to destination: URL) throws {
-        let prefix = prefix.hasSuffix("/") ? prefix : prefix + "/"
+        let normalizedPrefix = prefix.hasSuffix("/") ? prefix : prefix + "/"
         try mkdir(destination)
-        for entry in entries where entry.name.hasPrefix(prefix) {
-            let relative = String(entry.name.dropFirst(prefix.count))
-            if relative.isEmpty { continue }
-            try require(!relative.hasPrefix("/") && !relative.split(separator: "/").contains(".."), "Unsafe ZIP path")
-            let target = destination.appending(relative)
-            try mkdir(target.deletingLastPathComponent())
-            try require(target.deletingLastPathComponent().resolvingSymlinksInPath().path.hasPrefix(destination.resolvingSymlinksInPath().path + "/") || target.deletingLastPathComponent().resolvingSymlinksInPath() == destination.resolvingSymlinksInPath(), "ZIP path escapes destination")
-            if entry.isDirectory { try mkdir(target) }
-            else if entry.isSymlink {
+        var rootStat = stat()
+        try require(lstat(destination.resolvingSymlinksInPath().path, &rootStat) == 0 && (rootStat.st_mode & S_IFMT) == S_IFDIR, "Invalid archive extraction root")
+        let realRoot = destination.resolvingSymlinksInPath().standardizedFileURL
+        let matched = entries.filter { $0.name.hasPrefix(normalizedPrefix) }
+        try require(!matched.isEmpty, "Missing archive tree: \(prefix)")
+        for entry in matched {
+            let relative = String(entry.name.dropFirst(normalizedPrefix.count))
+            if relative.isEmpty {
+                try require(entry.isDirectory, "Archive tree prefix is a file, not a directory: \(prefix)")
+                continue
+            }
+            let components = try Self.validatedRelativeComponents(relative, allowDirectory: entry.isDirectory)
+            let parentComponents = entry.isDirectory ? components : Array(components.dropLast())
+            let parentURL = try Self.ensureSafeDirectoryPath(parentComponents, under: realRoot)
+            if entry.isDirectory { continue }
+            let target = parentURL.appendingPathComponent(components.last!)
+            if entry.isSymlink {
                 let link = String(decoding: try data(entry.name, limit: 4096), as: UTF8.self)
-                let resolved = target.deletingLastPathComponent().appending(link).standardizedFileURL
-                try require(!link.hasPrefix("/") && resolved.path.hasPrefix(destination.standardizedFileURL.path + "/"), "Unsafe ZIP symlink")
-                try fm.createSymbolicLink(atPath: target.path, withDestinationPath: link)
-            } else { try extract(entry.name, to: target) }
+                try Self.validatedSymlinkDestination(link, parentComponents: parentComponents)
+                let resolvedTarget = parentURL.resolvingSymlinksInPath().appendingPathComponent(link).resolvingSymlinksInPath().standardizedFileURL
+                try require(resolvedTarget.path == realRoot.path || resolvedTarget.path.hasPrefix(realRoot.path + "/"), "Unsafe ZIP symlink")
+                var st = stat()
+                try require(lstat(target.path, &st) != 0 && errno == ENOENT, "ZIP symlink conflicts with existing file")
+                try require(symlink(link, target.path) == 0, "Could not create ZIP symlink (errno \(errno))")
+            } else {
+                try extractEntry(entry, to: target)
+            }
         }
     }
 }

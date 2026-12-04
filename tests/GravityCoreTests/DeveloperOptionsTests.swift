@@ -27,9 +27,24 @@ import Testing
     #expect(stable.catalog.absoluteString == "http://127.0.0.1:5050/installer/installer_data.json")
     #expect(try ReleaseCatalog.packageURL("fixture.zip", repository: stable.repository).absoluteString == "http://127.0.0.1:5050/os/fixture.zip")
     options.releaseChannel = "nightly"
-    #expect(try options.sources(defaultCatalog: ReleaseCatalog.productionURL, defaultRepository: ReleaseCatalog.productionRepository).catalog.absoluteString == "http://127.0.0.1:5050/installer-dev/installer_data.json")
+    #expect(options.experimentalImages)
+    #expect(try options.sources(defaultCatalog: ReleaseCatalog.productionURL, defaultRepository: ReleaseCatalog.productionRepository).catalog == stable.catalog)
+    options.releaseChannel = "experimental"
+    #expect(options.experimentalImages)
+    #expect(try options.sources(defaultCatalog: ReleaseCatalog.productionURL, defaultRepository: ReleaseCatalog.productionRepository).catalog == stable.catalog)
     options.customCDN = "ftp://invalid.example"
     #expect(throws: (any Error).self) { try options.sources(defaultCatalog: ReleaseCatalog.productionURL, defaultRepository: ReleaseCatalog.productionRepository) }
+}
+
+@Test func experimentalImagesRequireOptInWithoutBypassingOtherChecks() throws {
+    var config = EngineConfiguration(resourceDirectory: URL(fileURLWithPath: "/unused"))
+    config.developerOptions.releaseChannel = "experimental"
+    #expect(!config.experimentalImages)
+    config.developer = true
+    #expect(config.experimentalImages && !config.boardDeveloper && !config.bypassImageChecks)
+    let fingerprint = config.policyFingerprint
+    config.developerOptions.releaseChannel = "stable"
+    #expect(!config.experimentalImages && config.policyFingerprint != fingerprint)
 }
 
 private final class RangeFixtureState: @unchecked Sendable {

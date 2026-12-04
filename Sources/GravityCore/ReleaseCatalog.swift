@@ -27,12 +27,12 @@ public enum ReleaseCatalog {
         try require(!data.isEmpty && data.count <= 8_000_000, "Invalid installation image metadata size")
         return data
     }
-    static func candidates(_ data: Data, board: BoardProfile, developer: Bool, repository: URL) throws -> [String: SoftwareTemplate] {
+    static func candidates(_ data: Data, board: BoardProfile, developer: Bool, repository: URL, experimental: Bool = false) throws -> [String: SoftwareTemplate] {
         try validateSource(repository)
         let document = try JSONDecoder().decode(Document.self, from: data)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         var result: [String: SoftwareTemplate] = [:]
-        for template in document.os_list where template.supports(board) && (!template.expert || developer) {
+        for template in document.os_list where template.experimental == experimental && template.supports(board) && (!template.expert || developer) {
             try require(!template.name.isEmpty, "An installation image is missing its name")
             try require((template.mode != .linux || !template.layout.isEmpty) && template.layout.filter { $0.expand == true }.count <= 1, "Invalid image partition definition")
             if template.mode == .uefi { try require(template.layout.count == 1, "UEFI-only installation requires exactly one ESP") }

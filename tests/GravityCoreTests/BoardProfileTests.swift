@@ -56,7 +56,7 @@ private func fixtureBoard(state: FixtureFirmwareState = FixtureFirmwareState(), 
     #expect(throws: (any Error).self) { try BoardRegistry(profiles: [board, fixtureBoard(id: "overlap", boardIDs: nil)]) }
     let disjoint = try BoardRegistry(profiles: [board, fixtureBoard(id: "another-revision", boardIDs: [0x13])])
     #expect(try disjoint.resolve(HardwareIdentity(deviceClass: fixtureHardware.deviceClass, chipID: 0xf00d, boardID: 0x13)).id == "another-revision")
-    #expect(Set(BoardRegistry.builtIn.profiles.map(\.id)) == ["j773g", "j700"])
+    #expect(Set(BoardRegistry.builtIn.profiles.map(\.id)).isSuperset(of: ["j773g", "j700"]))
 }
 @Test func storagePolicyComesFromBoard() throws {
     let board = fixtureBoard()

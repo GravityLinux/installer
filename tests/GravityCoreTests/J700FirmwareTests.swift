@@ -13,25 +13,25 @@ import Testing
     #expect(J700.profile.installationModes.contains(.linux))
 }
 
+// Synthetic records with the real directory shape, never Apple table bytes.
 func j700Setfile(_ fill: UInt8) -> Data {
-    var result = Data(count: J700FirmwareCollectors.cameraSize)
-    for (i, n) in [0x19250306, 0x04050000, 0, 0, 0x21000000, 0x641e0000, 0, 0x03c00000].enumerated() {
-        for j in 0..<4 { result[i * 4 + j] = UInt8(truncatingIfNeeded: n >> ((3-j)*8)) }
+    var table = Data([0x19, 0x25, 0x03, 0x06])
+    table.appendLE(0x504); table.appendLE(0, bytes: 8); table.appendLE(33)
+    for index in 0..<33 {
+        let length = index == 32 ? J700FirmwareCollectors.cameraSize - table.count - 4 : 6
+        table.appendLE(UInt64(length))
+        table.append(Data(repeating: fill, count: length))
     }
-    result[100] = fill
-    return result
+    return table
 }
-@Test func j700CameraAcceptsIdenticalFatSlicesAndRejectsConflicts() throws {
-    let setfile = j700Setfile(1)
-    var input = setfile
-    while input.count % 4096 != 0 { input.append(0) }
-    input.append(setfile)
-    #expect(try J700FirmwareCollectors.camera(input).data == setfile)
-    var conflict = input; conflict[conflict.count - setfile.count + 100] = 2
-    #expect(throws: (any Error).self) { try J700FirmwareCollectors.camera(conflict) }
-    #expect(throws: (any Error).self) { try J700FirmwareCollectors.camera(Data(count: 4096)) }
-    var invalid = setfile; invalid[8] = 1
-    #expect(throws: (any Error).self) { try J700FirmwareCollectors.camera(invalid) }
+@Test func j700CameraRejectsSyntheticTablesAndNeverTrustsOnlySavedHashes() throws {
+    let spec = J700FirmwareCollectors.cameraSetfile
+    #expect(spec.sections == 33)
+    #expect(spec.size == 52136)
+    #expect(spec.firmwareName == "apple/isp_1925_03XX.dat")
+    #expect(throws: (any Error).self) { try spec.extract(j700Setfile(1)) }
+    #expect(throws: (any Error).self) { try spec.validate(j700Setfile(1)) }
+    #expect(throws: (any Error).self) { try spec.extract(Data(count: 4096)) }
 }
 
 @Test func j700RejectsWrongBluetoothRelease() throws {
@@ -80,11 +80,23 @@ func factoryBWC2(_ table: Data, duplicate: Bool = false) throws -> Data {
     return seq([ascii("IMG4"), seq([ascii("IM4P"), ascii("BWC2"), ascii("1.0"), der(4, payload)])])
 }
 @Test func j700GeneratesRadioCachesFromFactoryDataWithoutAnyCapturedFiles() throws {
-    let factory = try factoryBWC2(factoryOCATable()), address = "021122334455"
+    let table = factoryOCATable()
+    let factory = try factoryBWC2(table), address = "021122334455"
     let files = try J700FactoryCalibration.generate(factory: factory, address: address)
-    #expect(files.count == 2)
+    #expect(files.count == 4)
     #expect(try files[0].data.uint(16, 4) == 23)
     #expect(try files[1].data.uint(14, 2) == 7)
+    #expect(files[2].name == "mediatek/mt7932/oca2-\(address).bin")
+    #expect(files[2].data == table)
+    #expect(files[3].name == "mediatek/mt7932/wcal-\(address).bin")
+    #expect(files[3].data == Data("BLOB".utf8) + Data(count: 12))
+    let metadata = files.map { ["name": $0.name, "sha256": $0.data.sha256] }
+    try J700FactoryCalibration.validateSaved(files, expected: metadata, address: address)
+    try J700FactoryCalibration.validateSaved(files, expected: Array(metadata.prefix(2)), address: address)
+    #expect(throws: (any Error).self) { try J700FactoryCalibration.validateSaved(files, expected: Array(metadata.prefix(3)), address: address) }
+    var damaged = metadata; damaged[2]["sha256"] = String(repeating: "0", count: 64)
+    #expect(throws: (any Error).self) { try J700FactoryCalibration.validateSaved(files, expected: damaged, address: address) }
+    #expect(throws: (any Error).self) { try J700FactoryCalibration.validateSaved(files, expected: metadata + [metadata[0]], address: address) }
     let temp = try TemporaryDirectory()
     for file in files { try write(file.data, to: temp.url.appending(file.name)) }
     let validated = try J700FirmwareCollectors.validateCalibration(files, address: address, factory: factory)

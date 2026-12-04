@@ -7,8 +7,15 @@ public struct FirmwareValidationContext {
     public let resources: URL
     public let commands: any CommandRunning
     public let deviceTree: Any?
-    public init(recovery: URL, hardware: HardwareIdentity, resources: URL, deviceTree: Any? = nil, commands: any CommandRunning = SystemCommands()) {
-        self.recovery = recovery; self.hardware = hardware; self.resources = resources; self.deviceTree = deviceTree; self.commands = commands
+    public let fud: URL?
+    public let kernel: URL?
+    public let requireHostAndRestoreInputs: Bool
+    public init(recovery: URL, hardware: HardwareIdentity, resources: URL, deviceTree: Any? = nil,
+                fud: URL? = nil, kernel: URL? = nil, requireHostAndRestoreInputs: Bool = false,
+                commands: any CommandRunning = SystemCommands()) {
+        self.recovery = recovery; self.hardware = hardware; self.resources = resources
+        self.deviceTree = deviceTree; self.fud = fud; self.kernel = kernel
+        self.requireHostAndRestoreInputs = requireHostAndRestoreInputs; self.commands = commands
     }
 }
 public struct FirmwareCollectionContext {
@@ -70,7 +77,9 @@ enum FirmwareArchive {
             // own source, even when two boards' inputs share a basename.
             let basename = entry.source.lastPathComponent
             let pattern = basename.reduce("") { $0 + (".[]\\*^$|".contains($1) ? "\\" : "") + String($1) }
-            _ = try commands.run("/usr/bin/tar", ["--no-mac-metadata", "--no-fflags", "--no-acls", "--no-xattrs", index == 0 ? "-cf" : "-rf", tar.path, "-s", "|^\(pattern)|\(entry.name)|", "-C", entry.source.deletingLastPathComponent().path, "--", basename], input: nil)
+            // Appending to an initially small archive otherwise selects USTAR
+            // and silently drops Apple's hardlinks with targets over 100 bytes.
+            _ = try commands.run("/usr/bin/tar", ["--format", "pax", "--no-mac-metadata", "--no-fflags", "--no-acls", "--no-xattrs", index == 0 ? "-cf" : "-rf", tar.path, "-s", "|^\(pattern)|\(entry.name)|", "-C", entry.source.deletingLastPathComponent().path, "--", basename], input: nil)
         }
         _ = try commands.run("/usr/bin/gzip", ["-f", tar.path], input: nil)
     }

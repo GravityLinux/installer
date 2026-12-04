@@ -3,6 +3,24 @@ import Foundation
 import Testing
 @testable import GravityCore
 
+@Test(arguments: [false, true]) func bootVariablesRoundTripWithOrWithoutBootLogo(logo: Bool) throws {
+    let variables = ["chosen.gravity,efi-system-partition=fixture", "chainload=fixture;m1n1/boot.bin"]
+    var stage1 = Data("code-STACKBOT".utf8)
+    if logo {
+        stage1.append(Data("m1n1_logo_256128".utf8))
+        stage1.append(Data(repeating: 0xff, count: (256 * 256 + 128 * 128) * 4))
+    }
+    let object = try BootObject.build(stage1, variables: variables)
+    #expect(object.count % 65536 == 0)
+    #expect(try BootObject.variables(object) == variables)
+}
+
+@Test func bootVariablesRejectTruncatedLogoAndMissingTerminator() throws {
+    for data in [Data("code-STACKBOTm1n1_logo_256128".utf8) + Data(count: 16), Data("code-STACKBOTvariable-without-terminator".utf8)] {
+        #expect(throws: (any Error).self) { try BootObject.variables(data) }
+    }
+}
+
 @Test func logoBuilderWorksWithBothImageMagickCommandNames() throws {
     let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     for converter in ["magick", "convert"] {

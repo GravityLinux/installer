@@ -59,8 +59,8 @@ struct RadioCalibration {
         try visit(tree); try require(matches.count == 1, "Missing or ambiguous /chosen radio address")
         let address = matches[0].hex; try validateAddress(address); return address
     }
-    static func collect(_ kind: RadioKind, factory: URL = URL(fileURLWithPath: factoryPath), tree: Any) throws -> RadioCalibration? {
-        let paths = (try? fm.contentsOfDirectory(at: factory, includingPropertiesForKeys: nil))?.filter { $0.lastPathComponent.hasPrefix("BWCl-sakhalin-4388-C2-") }.sorted { $0.path < $1.path } ?? []
+    static func collect(_ kind: RadioKind, factory: URL = URL(fileURLWithPath: factoryPath), tree: Any, module: String = "sakhalin") throws -> RadioCalibration? {
+        let paths = (try? fm.contentsOfDirectory(at: factory, includingPropertiesForKeys: nil))?.filter { $0.lastPathComponent.hasPrefix("BWCl-\(module)-4388-C2-") }.sorted { $0.path < $1.path } ?? []
         if paths.isEmpty { return nil }
         let address = try address(in: tree, property: kind.property); var blobs: [String: Data] = [:]; var provenance: [[String: String]] = []
         for path in paths {
@@ -90,15 +90,25 @@ struct RadioCalibration {
 }
 
 enum J773gFirmwareCollectors {
+    static let radio = BroadcomRadioFirmware(module: "sakhalin")
     static let wifiAliases = [
         "brcm/brcmfmac4388c0-pcie.bin": "C-4388__s-C2/sakhalin.trx",
         "brcm/brcmfmac4388c0-pcie.txt": "C-4388__s-C2/P-sakhalin-X0_M-WLMT_V-u__m-4.9.txt",
         "brcm/brcmfmac4388c0-pcie.clm_blob": "C-4388__s-C2/sakhalin-X0.clmb",
         "brcm/brcmfmac4388c0-pcie.txcap_blob": "C-4388__s-C2/sakhalin-X0.txcb",
-        "brcm/brcmfmac4388c0-pcie.sig": "C-4388__s-C2/sakhalin.sig"
+        "brcm/brcmfmac4388c0-pcie.sig": "C-4388__s-C2/sakhalin.sig",
+        "brcm/brcmfmac4388c2-pcie.bin": "C-4388__s-C2/sakhalin.trx",
+        "brcm/brcmfmac4388c2-pcie.txt": "C-4388__s-C2/P-sakhalin-X0_M-WLMT_V-u__m-4.9.txt",
+        "brcm/brcmfmac4388c2-pcie.clm_blob": "C-4388__s-C2/sakhalin-X0.clmb",
+        "brcm/brcmfmac4388c2-pcie.txcap_blob": "C-4388__s-C2/sakhalin-X0.txcb",
+        "brcm/brcmfmac4388c2-pcie.sig": "C-4388__s-C2/sakhalin.sig"
     ]
     static func wifi(_ root: URL) throws -> [FirmwareFile] {
-        try wifiAliases.sorted { $0.key < $1.key }.map { name, path in
+        var aliases = wifiAliases
+        for (name, path) in radio.wifiAliases where fm.fileExists(atPath: root.appending(path).path) {
+            aliases[name] = path
+        }
+        return try aliases.sorted { $0.key < $1.key }.map { name, path in
             var data = try Data(contentsOf: root.appending(path))
             if name.hasSuffix(".txt") {
                 guard let text = String(data: data, encoding: .ascii) else { throw InstallerError("Invalid Wi-Fi NVRAM") }
@@ -126,8 +136,8 @@ enum J773gFirmwareCollectors {
             guard board < parts.count else { continue }
             let boardType = parts[board].replacingOccurrences(of: "ES2", with: "").lowercased()
             let vendors = ["AMKOR", "MUR", "USI", "GEN"].filter { parts.contains($0) }
-            guard boardType == "sakhalin", vendors == ["AMKOR"] else { continue }
-            let dest = "brcm/brcmbt4388c2-apple,sakhalin-a.\(url.pathExtension)"
+            guard boardType == "sakhalin", vendors.count == 1, let vendor = ["AMKOR": "a", "USI": "u"][vendors[0]] else { continue }
+            let dest = "brcm/brcmbt4388c2-apple,sakhalin-\(vendor).\(url.pathExtension)"
             if result[dest] == nil { result[dest] = try Data(contentsOf: url) }
         }
         for ext in ["bin", "ptb"] { try require(result["brcm/brcmbt4388c2-apple,sakhalin-a.\(ext)"] != nil, "Missing Sakhalin AMKOR Bluetooth \(ext)") }
@@ -155,6 +165,23 @@ struct J773gFirmware: BoardFirmwareLoading {
     func validateRecovery(_ context: FirmwareValidationContext, events: EventSink) throws {
         _ = try J773gFirmwareCollectors.wifi(J773gFirmwareCollectors.wifiSource(context.recovery))
         _ = try J773gFirmwareCollectors.bluetooth(context.recovery.appending("usr/share/firmware/bluetooth"))
+        if let tree = context.deviceTree {
+            for kind in RadioKind.allCases {
+                _ = try RadioCalibration.collect(kind, factory: factory, tree: tree)
+            }
+        } else if context.requireHostAndRestoreInputs {
+            throw InstallerError("j773g firmware validation requires the live device tree")
+        }
+        if let fud = context.fud {
+            _ = try Multitouch.files(fud)
+        } else if context.requireHostAndRestoreInputs {
+            throw InstallerError("Missing j773g FUD firmware inputs")
+        }
+        if let kernel = context.kernel {
+            _ = try J773gFirmwareCollectors.kernel(kernel)
+        } else if context.requireHostAndRestoreInputs {
+            throw InstallerError("Missing kernel cache for ASMedia firmware")
+        }
     }
     func collect(_ context: FirmwareCollectionContext, into package: FirmwarePackage, events: EventSink) throws -> [FirmwareArchiveSource] {
         events(InstallEvent(.calibration))

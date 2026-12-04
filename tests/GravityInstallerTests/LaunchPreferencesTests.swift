@@ -19,7 +19,8 @@ private func savedDeveloperOptions() -> DeveloperPreferences {
         let config = try launch.resolvedConfiguration()
         #expect(config.developer && config.boardDeveloper && config.bypassImageChecks)
         #expect(config.developerOptions == saved.options)
-        #expect(config.catalogURL.absoluteString == "https://cdn.example.test/custom/installer-dev/installer_data.json")
+        #expect(config.experimentalImages)
+        #expect(config.catalogURL.absoluteString == "https://cdn.example.test/custom/installer/installer_data.json")
         #expect(config.repositoryURL.absoluteString == "https://cdn.example.test/custom")
     }
 }
@@ -27,7 +28,7 @@ private func savedDeveloperOptions() -> DeveloperPreferences {
 @Test func explicitFlagsOverrideSavedSettingsWithoutChangingThem() throws {
     let saved = savedDeveloperOptions()
     let disabled = try LaunchOptions(["--tui", "--no-developer", "--verify-image-checks", "--discard-downloads"], preferences: saved).resolvedConfiguration()
-    #expect(!disabled.developer && !disabled.boardDeveloper && !disabled.bypassImageChecks && disabled.downloadCache == nil)
+    #expect(!disabled.developer && !disabled.experimentalImages && !disabled.boardDeveloper && !disabled.bypassImageChecks && disabled.downloadCache == nil)
     #expect(disabled.catalogURL == ReleaseCatalog.productionURL && disabled.repositoryURL == ReleaseCatalog.productionRepository)
     let explicitSources = try LaunchOptions(["--api", "--catalog", "https://explicit.test/data.json", "--repository", "https://explicit.test"], preferences: saved).resolvedConfiguration()
     #expect(explicitSources.catalogURL.absoluteString == "https://explicit.test/data.json")
@@ -38,6 +39,17 @@ private func savedDeveloperOptions() -> DeveloperPreferences {
     #expect(try launch.resolvedConfiguration(developer: false).repositoryURL == ReleaseCatalog.productionRepository)
     #expect(try launch.resolvedConfiguration(developer: true).repositoryURL.absoluteString == saved.options.customCDN)
     #expect(saved.enabled && saved.options.bypassImageChecks)
+}
+
+@Test func experimentalChannelSurvivesEveryClientAndWorkerArgumentParsing() throws {
+    for mode in ["--gui", "--tui", "--api"] {
+        let launch = try LaunchOptions([mode, "--developer", "--image-channel", "experimental"], preferences: DeveloperPreferences())
+        let config = try launch.resolvedConfiguration()
+        #expect(config.experimentalImages && config.catalogURL == ReleaseCatalog.productionURL)
+        let disabled = try LaunchOptions([mode, "--no-developer", "--image-channel", "experimental"], preferences: DeveloperPreferences()).resolvedConfiguration()
+        #expect(!disabled.experimentalImages)
+    }
+    #expect(throws: (any Error).self) { try LaunchOptions(["--image-channel", "unknown"], preferences: DeveloperPreferences()) }
 }
 
 @Test func demoAndPreviewLaunchesIgnoreRealDeveloperSettings() throws {

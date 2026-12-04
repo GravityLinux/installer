@@ -16,9 +16,13 @@ enum J700FirmwareCollectors {
     static let bluetoothSourceSHA256 = "52d866cdd475875f7290ebea5529fda8dd72c2aec078266860993afe199f98e9"
     static let bluetoothPayloadSHA256 = "9e23414afebeb5ed90aca1fe93a8384252861cbdff6406e09ed66961cbd09492"
     static let bluetoothTrailerSize = 32
-    static let cameraName = "apple/isp_1925_03XX.dat"
-    static let cameraSize = 0xcba8
-    static let cameraMagic: UInt64 = 0x19250306
+    // Qualified against appleh16camerad in macOS 26.6.2 (25G83).
+    static let cameraSetfile = ISPSetfile(board: "j700", name: "1925_03XX", magic: 0x19250306,
+        size: 0xcba8, sections: 33,
+        sha256: "c3964989e62a1b55e6a348537c18c3b17fd0f645a362745a584c03729ebc65c9",
+        requiresModuleCalibration: false)
+    static let cameraName = cameraSetfile.firmwareName
+    static let cameraSize = cameraSetfile.size
 
     static func wifi(_ root: URL) throws -> [FirmwareFile] {
         try wifiAliases.sorted { $0.key < $1.key }.map {
@@ -36,28 +40,8 @@ enum J700FirmwareCollectors {
         try require(payload.sha256 == bluetoothPayloadSHA256, "j700 Bluetooth payload checksum mismatch")
         return FirmwareFile(name: bluetoothName, data: payload)
     }
-    static func camera(_ data: Data) throws -> FirmwareFile {
-        var matches: [Data] = []
-        // Existing Gravity/Asahi setfile convention: BE header, 4 KiB alignment.
-        for offset in stride(from: 0, through: max(0, data.count - cameraSize), by: 0x1000) {
-            if data.count < cameraSize { continue }
-            if try data.uint(offset, 4, big: true) != cameraMagic { continue }
-            let header = try (0..<8).map { try data.uint(offset + $0 * 4, 4, big: true) }
-            try require(header[2] == 0 && header[3] == 0 && header[4] != 0 && header[4] & 0x00ffffff == 0 &&
-                        header[5] != 0 && header[5] & 0xffff == 0 && header[6] == 0 && header[7] == 0x03c00000,
-                        "Invalid j700 IMX558 calibration header")
-            matches.append(try data.part(offset, cameraSize))
-        }
-        let unique = Dictionary(grouping: matches, by: \.sha256)
-        try require(unique.count == 1, "Missing or conflicting j700 IMX558 setfiles in appleh16camerad")
-        return FirmwareFile(name: cameraName, data: unique.values.first![0])
-    }
-    static func validateCamera(_ data: Data) throws {
-        try require(data.count == cameraSize && data.uint(0, 4, big: true) == cameraMagic, "Invalid saved j700 camera setfile")
-    }
-
     static func validateCalibration(_ files: [FirmwareFile], address: String, factory: Data) throws -> [FirmwareFile] {
-        try require(files.count == 2 && Set(files.map(\.name)).count == 2, "Missing or duplicate generated j700 calibration files")
+        try require([2, 4].contains(files.count) && Set(files.map(\.name)).count == files.count, "Missing or duplicate generated j700 calibration files")
         try RadioCalibration.validateAddress(address)
         let mac = try stride(from: 0, to: 12, by: 2).map { offset -> UInt8 in
             let start = address.index(address.startIndex, offsetBy: offset)
@@ -104,6 +88,12 @@ enum J700FirmwareCollectors {
             }
             try require(pos == data.count, "Unexpected trailing j700 calibration data")
         }
+        if files.count == 4 {
+            for expected in try J700FactoryCalibration.rawFiles(factory: factory, address: address) {
+                try require(files.contains { $0.name == expected.name && $0.data == expected.data },
+                            "j700 raw calibration does not match factory data")
+            }
+        }
         return files
     }
 }
@@ -111,13 +101,8 @@ enum J700FirmwareCollectors {
 struct J700Firmware: BoardFirmwareLoading {
     let host: URL
     init(host: URL = URL(fileURLWithPath: "/")) { self.host = host }
-    private func cameraSource() throws -> Data {
-        for path in ["usr/libexec/appleh16camerad", "usr/sbin/appleh16camerad"] {
-            let url = host.appending(path)
-            if fm.fileExists(atPath: url.path) { return try Data(contentsOf: url) }
-        }
-        throw InstallerError("j700 camera setfile source appleh16camerad is missing")
-    }
+    private let camera = ISPData(setfile: J700FirmwareCollectors.cameraSetfile,
+                                 archiveName: "neo-board-data")
     private func factory() throws -> (URL, Data) {
         let root = host.appending(String(RadioCalibration.factoryPath.dropFirst()))
         let paths = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).filter { $0.lastPathComponent.hasPrefix("BWC2-") }
@@ -134,10 +119,16 @@ struct J700Firmware: BoardFirmwareLoading {
     func validateRecovery(_ context: FirmwareValidationContext, events: EventSink) throws {
         _ = try J700FirmwareCollectors.wifi(context.recovery.appending(J700FirmwareCollectors.wifiDirectory))
         _ = try J700FirmwareCollectors.bluetooth(Data(contentsOf: context.recovery.appending(J700FirmwareCollectors.bluetoothSource)))
-        _ = try J700FirmwareCollectors.camera(cameraSource())
+        try camera.validateSource(in: host)
+        _ = try readAudioFiles(from: host.appending("System/Library/Audio/Tunings/AID44"))
         guard let tree = context.deviceTree else { throw InstallerError("j700 firmware validation requires the live device tree") }
         let address = try RadioCalibration.address(in: tree, property: "mac-address-wifi0")
         _ = try J700FactoryCalibration.generate(factory: factory().1, address: address)
+        if let fud = context.fud {
+            _ = try Multitouch.files(fud, requireTrackpadFor: "j700")
+        } else if context.requireHostAndRestoreInputs {
+            throw InstallerError("Missing j700 FUD firmware inputs")
+        }
     }
     func collect(_ context: FirmwareCollectionContext, into package: FirmwarePackage, events: EventSink) throws -> [FirmwareArchiveSource] {
         let saved = context.raw.appending("neo-board-data")
@@ -152,12 +143,11 @@ struct J700Firmware: BoardFirmwareLoading {
         let bluetooth = try J700FirmwareCollectors.bluetooth(Data(contentsOf: context.recovery.appending(J700FirmwareCollectors.bluetoothSource)))
         try package.add(bluetooth); try write(bluetooth.data, to: saved.appending(bluetooth.name))
         events(InstallEvent(.boardFirmware, help: "Extracting the IMX558 camera setfile and saving j700 audio tuning data."))
-        let camera = try J700FirmwareCollectors.camera(cameraSource())
-        try package.add(camera); try write(camera.data, to: saved.appending(camera.name))
+        _ = try camera.collect(from: host, raw: context.raw, into: package)
         events(InstallEvent(.multitouch)); try package.add(Multitouch.files(context.fud, requireTrackpadFor: "j700"))
         try saveAudio(from: host.appending("System/Library/Audio/Tunings/AID44"), to: saved.appending("audio/AID44"))
         let metadata: [String: Any] = ["version": 1, "board": "j700", "wifi_address": address, "calibration_generated_locally": true,
-            "factory_sha256": factoryRecord.1.sha256, "camera_sha256": camera.data.sha256,
+            "factory_sha256": factoryRecord.1.sha256, "camera_sha256": J700FirmwareCollectors.cameraSetfile.sha256,
             "bluetooth_sha256": bluetooth.data.sha256,
             "calibration": calibration.map { ["name": $0.name, "sha256": $0.data.sha256] }]
         try write(jsonData(metadata), to: saved.appending("metadata.json"))
@@ -175,24 +165,40 @@ struct J700Firmware: BoardFirmwareLoading {
         try require(raw.sha256 == string(metadata["factory_sha256"]), "Saved j700 factory checksum mismatch")
         let calibration = try J700FactoryCalibration.generate(factory: raw, address: string(metadata["wifi_address"]))
         let expected = array(metadata["calibration"])
-        for file in calibration { try require(expected.contains { string($0["name"]) == file.name && string($0["sha256"]) == file.data.sha256 }, "Saved j700 calibration checksum mismatch") }
+        try J700FactoryCalibration.validateSaved(calibration, expected: expected, address: string(metadata["wifi_address"]))
         try package.add(J700FirmwareCollectors.wifi(context.raw.appending("neo-wifi"))); try package.add(calibration)
-        for (name, key) in [(J700FirmwareCollectors.bluetoothName, "bluetooth_sha256"), (J700FirmwareCollectors.cameraName, "camera_sha256")] {
-            let data = try Data(contentsOf: saved.appending(name))
-            try require(data.sha256 == string(metadata[key]), "Saved j700 firmware checksum mismatch")
-            if name == J700FirmwareCollectors.cameraName { try J700FirmwareCollectors.validateCamera(data) }
-            else { try require(data.sha256 == J700FirmwareCollectors.bluetoothPayloadSHA256, "Unqualified saved j700 Bluetooth payload") }
-            try package.add(FirmwareFile(name: name, data: data))
-        }
+        let bluetooth = try Data(contentsOf: saved.appending(J700FirmwareCollectors.bluetoothName))
+        try require(bluetooth.sha256 == string(metadata["bluetooth_sha256"]) &&
+                    bluetooth.sha256 == J700FirmwareCollectors.bluetoothPayloadSHA256,
+                    "Unqualified saved j700 Bluetooth payload")
+        try package.add(FirmwareFile(name: J700FirmwareCollectors.bluetoothName, data: bluetooth))
+        try require(string(metadata["camera_sha256"]) == J700FirmwareCollectors.cameraSetfile.sha256,
+                    "Unqualified saved j700 camera setfile")
+        try camera.rebuild(from: context.raw, into: package, allowLegacyMetadata: true)
         try package.add(Multitouch.files(context.raw.appending("fud_firmware"), requireTrackpadFor: "j700"))
     }
-    private func saveAudio(from source: URL, to target: URL) throws {
-        try require(fm.fileExists(atPath: source.path), "j700 AID44 audio tuning is missing")
-        guard let entries = fm.enumerator(at: source, includingPropertiesForKeys: [.isDirectoryKey]) else { throw InstallerError("Cannot read j700 audio tuning") }
+    private func readAudioFiles(from source: URL) throws -> [(relative: String, data: Data)] {
+        let base = source.resolvingSymlinksInPath().standardizedFileURL
+        var isDirectory: ObjCBool = false
+        try require(fm.fileExists(atPath: base.path, isDirectory: &isDirectory) && isDirectory.boolValue, "j700 AID44 audio tuning is missing")
+        let baseComponents = base.pathComponents
+        guard let entries = fm.enumerator(at: base, includingPropertiesForKeys: [.isDirectoryKey]) else { throw InstallerError("Cannot read j700 audio tuning") }
+        var files: [(relative: String, data: Data)] = []
         for case let path as URL in entries {
             if try path.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true { continue }
-            let relative = String(path.path.dropFirst(source.path.count + 1))
-            try write(Data(contentsOf: path), to: target.appending(relative))
+            let resolved = path.resolvingSymlinksInPath().standardizedFileURL
+            let components = resolved.pathComponents
+            try require(components.count > baseComponents.count && Array(components.prefix(baseComponents.count)) == baseComponents, "Invalid path in j700 audio tuning")
+            let relative = components.dropFirst(baseComponents.count).joined(separator: "/")
+            let data = try Data(contentsOf: resolved)
+            files.append((relative, data))
+        }
+        try require(!files.isEmpty, "j700 AID44 audio tuning directory is empty")
+        return files
+    }
+    private func saveAudio(from source: URL, to target: URL) throws {
+        for (relative, data) in try readAudioFiles(from: source) {
+            try write(data, to: target.appending(relative))
         }
     }
 }
@@ -277,6 +283,33 @@ enum J700FactoryCalibration {
         try require(expected == blob.count, "Unexpected OCA2 trailing bytes")
         return result
     }
+    /// Export the original factory objects for the mac80211 driver. The old
+    /// command caches remain available for installations using the legacy ABI.
+    static func rawFiles(factory: Data, address: String) throws -> [FirmwareFile] {
+        try RadioCalibration.validateAddress(address)
+        let records = try records(factory)
+        _ = try sections(records["OCA2"]!)
+        let wcal = records["WCAL"]!
+        try require((16...1024).contains(wcal.count) && wcal.prefix(4) == Data("BLOB".utf8), "Invalid WCAL overlay")
+        return [FirmwareFile(name: "mediatek/mt7932/oca2-\(address).bin", data: records["OCA2"]!),
+                FirmwareFile(name: "mediatek/mt7932/wcal-\(address).bin", data: wcal)]
+    }
+
+    static func validateSaved(_ files: [FirmwareFile], expected: [[String: Any]], address: String) throws {
+        let legacy = Set(["calibration", "precal"].map { "mediatek/mt7932/\($0)-\(address).bin" })
+        let names = Set(expected.map { string($0["name"]) })
+        // Version 1 archives contain only the two command caches. The newly
+        // exported objects are regenerated from the checksum-verified factory
+        // container above; no captured or other machine's RF data is used.
+        try require(expected.count == names.count &&
+                    (names == legacy || names == Set(files.map(\.name))),
+                    "Missing or duplicate saved j700 calibration checksums")
+        for file in files where names.contains(file.name) {
+            try require(expected.contains { string($0["name"]) == file.name && string($0["sha256"]) == file.data.sha256 },
+                        "Saved j700 calibration checksum mismatch")
+        }
+    }
+
     static func generate(factory: Data, address: String) throws -> [FirmwareFile] {
         try RadioCalibration.validateAddress(address)
         let records = try records(factory), table = try sections(records["OCA2"]!)
@@ -340,8 +373,9 @@ enum J700FactoryCalibration {
         var second = Data("MT7932P1".utf8) + mac; second.appendLE(UInt64(operating.count), bytes: 2)
         second.appendLE(UInt64(20 + operating.reduce(0) { $0 + $1.count })); second.append(operating.reduce(Data(), +))
         try require(first.count <= 65536 && second.count <= 409600, "Generated j700 calibration exceeds the driver limits")
-        return try J700FirmwareCollectors.validateCalibration([
-            FirmwareFile(name: "mediatek/mt7932/calibration-\(address).bin", data: first),
-            FirmwareFile(name: "mediatek/mt7932/precal-\(address).bin", data: second)], address: address, factory: factory)
+        let files = [FirmwareFile(name: "mediatek/mt7932/calibration-\(address).bin", data: first),
+                     FirmwareFile(name: "mediatek/mt7932/precal-\(address).bin", data: second)]
+            + (try rawFiles(factory: factory, address: address))
+        return try J700FirmwareCollectors.validateCalibration(files, address: address, factory: factory)
     }
 }

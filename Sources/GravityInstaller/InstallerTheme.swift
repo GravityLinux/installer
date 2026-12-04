@@ -47,23 +47,55 @@ struct InstallerTitleBar: View {
 struct InstallerWindowStyle: NSViewRepresentable {
     var model: InstallerModel? = nil
     func makeCoordinator() -> InstallerMainWindowDelegate { InstallerMainWindowDelegate() }
-    func makeNSView(context: Context) -> NSView { NSView() }
+    func makeNSView(context: Context) -> NSView { InstallerWindowHostView() }
     func updateNSView(_ view: NSView, context: Context) {
-        DispatchQueue.main.async {
-            guard let window = view.window else { return }
-            if let model {
-                context.coordinator.model = model
-                if window.delegate !== context.coordinator {
-                    context.coordinator.original = window.delegate
-                    window.delegate = context.coordinator
-                }
+        guard let host = view as? InstallerWindowHostView else { return }
+        host.coordinator = context.coordinator
+        host.model = model
+        host.applyIfNeeded()
+    }
+}
+
+private final class InstallerWindowHostView: NSView {
+    weak var coordinator: InstallerMainWindowDelegate?
+    weak var model: InstallerModel?
+    private weak var configuredWindow: NSWindow?
+    private var lastParentSize: CGSize = .zero
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        applyIfNeeded()
+    }
+
+    override func layout() {
+        super.layout()
+        applyIfNeeded()
+    }
+
+    func applyIfNeeded() {
+        guard let window else { return }
+        if let model, let coordinator {
+            coordinator.model = model
+            if window.delegate !== coordinator {
+                coordinator.original = window.delegate
+                window.delegate = coordinator
             }
-            window.titlebarAppearsTransparent = true; window.titleVisibility = .hidden
+        }
+        if configuredWindow !== window {
+            configuredWindow = window
+            window.titlebarAppearsTransparent = true
+            window.titleVisibility = .hidden
             window.styleMask.insert(.fullSizeContentView)
-            window.backgroundColor = .white; window.isMovableByWindowBackground = true
+            window.backgroundColor = .white
+            window.isMovableByWindowBackground = true
+        }
+        let parentSize = window.standardWindowButton(.closeButton)?.superview?.bounds.size ?? .zero
+        if parentSize != lastParentSize {
+            lastParentSize = parentSize
             for (index, kind) in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].enumerated() {
                 guard let button = window.standardWindowButton(kind), let parent = button.superview else { continue }
-                button.setFrameOrigin(NSPoint(x: CGFloat(16 + 20 * index), y: parent.bounds.height - 28))
+                let origin = NSPoint(x: CGFloat(16 + 20 * index), y: parent.bounds.height - 28)
+                if button.frame.origin != origin { button.setFrameOrigin(origin) }
             }
         }
     }
@@ -80,7 +112,7 @@ final class InstallerMainWindowDelegate: NSObject, NSWindowDelegate {
     }
     @MainActor func windowWillClose(_ notification: Notification) {
         original?.windowWillClose?(notification)
-        DeveloperOptionsWindow.shared.close()
+        guard !(model?.busy == true && model?.screen == .installing) else { return }
         DispatchQueue.main.async { NSApp.terminate(nil) }
     }
     override func responds(to selector: Selector!) -> Bool { super.responds(to: selector) || original?.responds(to: selector) == true }
@@ -144,12 +176,32 @@ struct AttachedSheet: Shape {
 struct PartitionSizeSlider: View {
     @Binding var value: Double
     let bounds: ClosedRange<Double>
-    private func set(_ value: Double) { self.value = min(bounds.upperBound, max(bounds.lowerBound, value.rounded())) }
+    var onStep: ((Bool) -> Void)? = nil
+    private var sliderRange: ClosedRange<Double> {
+        bounds.upperBound > bounds.lowerBound ? bounds : bounds.lowerBound...(bounds.lowerBound + 1)
+    }
+    private func snap(_ candidate: Double) -> Double {
+        let clamped = min(bounds.upperBound, max(bounds.lowerBound, candidate))
+        let span = bounds.upperBound - bounds.lowerBound
+        guard span >= 2 else { return clamped }
+        let requestedLinuxGB = bounds.upperBound - clamped
+        if requestedLinuxGB <= 0.25 { return bounds.upperBound }
+        if clamped <= bounds.lowerBound + 0.25 { return bounds.lowerBound }
+        let linuxGB = requestedLinuxGB.rounded()
+        return min(bounds.upperBound, max(bounds.lowerBound, bounds.upperBound - linuxGB))
+    }
+    private func set(_ candidate: Double) { self.value = snap(candidate) }
     var body: some View {
-        Slider(value: Binding(get: { value }, set: { set($0) }), in: bounds.lowerBound...max(bounds.lowerBound + 1, bounds.upperBound))
-            .labelsHidden().frame(height: 24).disabled(bounds.lowerBound == bounds.upperBound)
-            .accessibilityLabel("Partition boundary").accessibilityValue("\(Int(bounds.upperBound-value)) GB for Gravity Linux")
-            .onMoveCommand { direction in set(value + (direction == .left || direction == .down ? -1 : 1)) }
-            .accessibilityAdjustableAction { direction in set(value + (direction == .increment ? 1 : -1)) }
+        Slider(value: Binding(get: { value }, set: { set($0) }), in: sliderRange)
+            .labelsHidden().frame(height: 24).disabled(bounds.lowerBound >= bounds.upperBound)
+            .accessibilityLabel("Partition boundary").accessibilityValue("\(Int((bounds.upperBound - value).rounded())) GB for Gravity Linux")
+            .onMoveCommand { direction in
+                let increase = (direction == .left || direction == .down)
+                if let onStep { onStep(increase) } else { set(value + (increase ? -1 : 1)) }
+            }
+            .accessibilityAdjustableAction { direction in
+                let increase = (direction == .increment)
+                if let onStep { onStep(increase) } else { set(value + (increase ? -1 : 1)) }
+            }
     }
 }

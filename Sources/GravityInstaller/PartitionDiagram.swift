@@ -11,12 +11,16 @@ private typealias DragOrigin = SwiftUI.State<Double?>
 struct PartitionDiagram: View {
     let target: StorageTarget
     @Binding var boundaryGB: Double
+    var onStep: ((Bool) -> Void)? = nil
     @DragOrigin private var dragStartGB: Double? = nil
     private typealias T = InstallerTheme
-    private var linux: Int64 { target.boundedAllocation(Int64(((Double(target.diagramTotalBytes) / 1e9 - boundaryGB) * 1e9).rounded())) }
-    private var macOS: Int64 { target.kind == "resize" ? target.totalBytes - target.shrinkBytes(for: linux) : 0 }
-    private var unused: Int64 { target.unusedBytes(for: linux) }
-    private var used: Int64 { target.kind == "resize" ? max(0, target.totalBytes - target.freeBytes) : 0 }
+    private var layout: PartitionLayout {
+        PartitionLayout(target: target, requestedBytes: StorageAllocation.allocationBytes(forBoundaryGB: boundaryGB, target: target))
+    }
+    private var linux: Int64 { layout.linuxBytes }
+    private var macOS: Int64 { layout.macOSBytes }
+    private var unused: Int64 { layout.unusedBytes }
+    private var used: Int64 { layout.macOSUsedBytes }
 
     var body: some View {
         GeometryReader { geometry in
@@ -53,14 +57,19 @@ struct PartitionDiagram: View {
             }.clipShape(RoundedRectangle(cornerRadius: 12)).contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0).onChanged { gesture in
                     if dragStartGB == nil { dragStartGB = boundaryGB }
-                    boundaryGB = ((dragStartGB ?? boundaryGB) + Double(gesture.translation.width / available) * Double(target.diagramTotalBytes) / 1e9).rounded()
+                    let raw = (dragStartGB ?? boundaryGB) + Double(gesture.translation.width / available) * Double(target.diagramTotalBytes) / 1e9
+                    let snapped = StorageAllocation.allocationBytes(forBoundaryGB: raw, target: target, snapToDisplayStep: true)
+                    boundaryGB = Double(target.diagramTotalBytes - snapped) / 1e9
                 }.onEnded { _ in dragStartGB = nil })
                 .onHover { hovering in if hovering { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
         }.frame(height: 72)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Partition diagram")
             .accessibilityValue("macOS \(sizeText(macOS)), unallocated \(sizeText(unused)), Gravity Linux \(linux == 0 ? "0 GB" : sizeText(linux))")
-            .accessibilityAdjustableAction { direction in boundaryGB += direction == .increment ? -1 : 1 }
+            .accessibilityAdjustableAction { direction in
+                let increase = (direction == .increment)
+                if let onStep { onStep(increase) } else { boundaryGB += increase ? -1 : 1 }
+            }
     }
 
     private func labels(_ name: String, _ detail: String) -> some View {

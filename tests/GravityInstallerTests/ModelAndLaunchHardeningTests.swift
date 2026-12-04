@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import Foundation
+import Testing
+import GravityCore
+@testable import GravityInstaller
+
+@Test func launchOptionsFixesFlagOrderURLValidationAndRootAPIPreferences() throws {
+    // M7: --no-experimental-boards followed by --developer must keep allowUnsupportedMacs false.
+    let order1 = try LaunchOptions(["--no-experimental-boards", "--developer"], preferences: DeveloperPreferences()).resolvedConfiguration()
+    #expect(order1.developer && !order1.developerOptions.allowUnsupportedMacs)
+    let order2 = try LaunchOptions(["--developer", "--no-experimental-boards"], preferences: DeveloperPreferences()).resolvedConfiguration()
+    #expect(order2.developer && !order2.developerOptions.allowUnsupportedMacs)
+
+    // M7: malformed URLs fail cleanly during option parsing.
+    #expect(throws: (any Error).self) { try LaunchOptions(["--installer-base", "not a url"]) }
+    #expect(throws: (any Error).self) { try LaunchOptions(["--latest-url", "ftp://invalid.example/latest"]) }
+    #expect(throws: (any Error).self) { try LaunchOptions(["--catalog", "http://public-insecure.example/data.json"]) }
+
+    // M7: root --api worker skips DeveloperPreferences.load() when preferences are nil.
+    let apiRoot = try LaunchOptions(["--api", "--no-developer"], preferences: nil, effectiveUID: 0).resolvedConfiguration()
+    #expect(!apiRoot.developer)
+}
+
+@Test func storageAllocationHandlesSubGBAndIntegerGBWithoutDrift() throws {
+    let subGBMax: Int64 = 572 * 1_048_576
+    let subGB = StorageTarget(id: "sub", name: "Small Free", kind: "free", totalBytes: 600_000_000, freeBytes: 600_000_000, maximumBytes: subGBMax)
+    let totalGB = Double(subGB.diagramTotalBytes) / 1e9
+    let mid = StorageAllocation.allocationBytes(forBoundaryGB: totalGB / 2, target: subGB, snapToDisplayStep: true)
+    #expect(mid > 0 && mid < subGB.maximumBytes)
+    let zero = StorageAllocation.allocationBytes(forBoundaryGB: totalGB, target: subGB, snapToDisplayStep: true)
+    #expect(zero == 0)
+    let full = StorageAllocation.allocationBytes(forBoundaryGB: 0, target: subGB, snapToDisplayStep: true)
+    #expect(full == subGB.maximumBytes)
+
+    // Non-integer GB resize target (e.g., 494.384 GB) reaches 0 and steps cleanly without drift.
+    let oddMax: Int64 = 188_828 * 1_048_576
+    var odd = StorageTarget(id: "mac", name: "Macintosh HD", kind: "resize", totalBytes: 494_384_795_648, freeBytes: 200_000_000_000, maximumBytes: oddMax)
+    odd.existingFreeBytes = 0
+    let oddTotalGB = Double(odd.diagramTotalBytes) / 1e9
+    #expect(StorageAllocation.allocationBytes(forBoundaryGB: oddTotalGB - 0.1, target: odd, snapToDisplayStep: true) == 0)
+    let at120 = StorageAllocation.allocationBytes(forBoundaryGB: oddTotalGB - 120.2, target: odd, snapToDisplayStep: true)
+    #expect(at120 == StorageAllocation.clampedAllocationBytes(120_000_000_000, for: odd))
+    let stepped = StorageAllocation.steppedAllocationBytes(currentBytes: at120, increase: true, target: odd)
+    #expect(stepped == StorageAllocation.clampedAllocationBytes(121_000_000_000, for: odd))
+}
+
+@MainActor
+@Test func installerModelPropagatesStage2DeveloperModeAndHandlesErrorDistinctions() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("gravity-model-test-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let resources = root.appendingPathComponent("Gravity Linux/Finish Installation.app/Contents/Resources")
+    let stage2URL = resources.appendingPathComponent("stage2.json")
+    let record: [String: Any] = [
+        "version": 1,
+        "vgid": "00000000-1111-2222-3333-444444444444",
+        "prebootUUID": "00000000-1111-2222-3333-555555555555",
+        "name": "Gravity Linux",
+        "macOSPartitionUUID": "macos-uuid",
+        "partitions": [],
+        "ready": true,
+        "complete": false,
+        "boardProfileID": "j773g",
+        "developerMode": true
+    ]
+    let jsonData = try JSONSerialization.data(withJSONObject: record)
+    try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+    try jsonData.write(to: stage2URL)
+    try Data("boot".utf8).write(to: resources.appendingPathComponent("boot.bin"))
+
+    let launch = try LaunchOptions(["--stage2", stage2URL.path], preferences: DeveloperPreferences(), resourceDirectory: resources)
+    let model = InstallerModel(launch: launch)
+    #expect(!model.developer)
+    await model.load()
+    // H3: Stage 2 developerMode must update model.developer AND recreate engine configuration!
+    #expect(model.developer && model.developerOptions.allowUnsupportedMacs)
+    let sessionConfig = await model.engine.configuration
+    #expect(sessionConfig.developer)
+    #expect(sessionConfig.boardDeveloper)
+
+    // M5: CDN load failure sets softwareLoadError distinctly from empty catalog.
+    let cdnModel = InstallerModel(launch: try LaunchOptions(["--demo"], preferences: DeveloperPreferences()))
+    cdnModel.inspection = try await cdnModel.engine.inspect()
+    var failingConfig = EngineConfiguration(resourceDirectory: resources, catalogURL: root.appendingPathComponent("missing-catalog.json"))
+    failingConfig.demo = false
+    cdnModel.engine = InstallerSession(configuration: failingConfig)
+    await cdnModel.chooseSoftware()
+    #expect(cdnModel.softwareLoadError != nil)
+
+    // Empty catalog clears softwareLoadError.
+    let demoModel = InstallerModel(launch: try LaunchOptions(["--demo"], preferences: DeveloperPreferences()))
+    await demoModel.chooseSoftware()
+    #expect(demoModel.softwareLoadError == nil)
+
+    // H7: busy guard blocks re-entrant review() and reviewMaintenance().
+    demoModel.busy = true
+    demoModel.screen = .software
+    await demoModel.review()
+    #expect(demoModel.screen == .software)
+    await demoModel.reviewMaintenance(.repair)
+    #expect(demoModel.screen == .software)
+    demoModel.busy = false
+
+    // C5: Pre-mutation failure returns to .review/.finalize with changesMayHaveStarted == false;
+    // post-mutation failure transitions synchronously to .failure with changesMayHaveStarted == true.
+    demoModel.handleExecutionError(InstallerError("Auth rejected", didBeginMutation: false))
+    #expect(!demoModel.changesMayHaveStarted && demoModel.screen == .review)
+    demoModel.handleExecutionError(InstallerError("Disk resize failed", didBeginMutation: true))
+    #expect(demoModel.changesMayHaveStarted && demoModel.screen == .failure)
+    model.handleExecutionError(InstallerError("bputil auth rejected", didBeginMutation: false))
+    #expect(!model.changesMayHaveStarted && model.screen == .finalize)
+    model.handleExecutionError(InstallerError("kmutil failed", didBeginMutation: true))
+    #expect(model.changesMayHaveStarted && model.screen == .failure)
+}
+
+@Test func gravityInstallerDoesNotDependOnCInstallerSupport() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let pkg = try String(contentsOf: root.appendingPathComponent("Package.swift"))
+    let installerLine = try #require(pkg.components(separatedBy: "\n").first { $0.contains("name: \"GravityInstaller\"") })
+    #expect(!installerLine.contains("CInstallerSupport"))
+    let sources = root.appendingPathComponent("Sources/GravityInstaller")
+    let files = try FileManager.default.contentsOfDirectory(at: sources, includingPropertiesForKeys: nil)
+    for file in files where file.pathExtension == "swift" {
+        let text = try String(contentsOf: file)
+        #expect(!text.contains("import CInstallerSupport"))
+        #expect(!text.contains("geteuid("))
+    }
+}

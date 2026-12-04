@@ -8,14 +8,35 @@ private func image(_ name: String = "Fixture Linux", boards: [String]? = nil, ex
         "partitions": [["name": "Root", "type": "Linux", "size": "5GB", "expand": true, "image": "root.img"]]]
     if let boards { value["supported_boards"] = boards }; return value
 }
-private func candidates(_ entries: [[String: Any]], board: BoardProfile = J773g.profile, developer: Bool = false, repository: URL = ReleaseCatalog.productionRepository) throws -> [String: SoftwareTemplate] {
-    try ReleaseCatalog.candidates(JSONSerialization.data(withJSONObject: ["os_list": entries]), board: board, developer: developer, repository: repository)
+private func candidates(_ entries: [[String: Any]], board: BoardProfile = J773g.profile, developer: Bool = false, repository: URL = ReleaseCatalog.productionRepository, experimental: Bool = false) throws -> [String: SoftwareTemplate] {
+    try ReleaseCatalog.candidates(JSONSerialization.data(withJSONObject: ["os_list": entries]), board: board, developer: developer, repository: repository, experimental: experimental)
+}
+
+@Test func stableAndExperimentalImagesUseOneCatalogWithoutCrossingChannels() throws {
+    var preview = image("Experimental Linux", package: "fixture-experimental.zip")
+    preview["experimental"] = true
+    let entries = [image("Stable Linux"), preview]
+    #expect(try candidates(entries).values.map(\.name) == ["Stable Linux"])
+    // Enabling developer options alone must not select experimental images.
+    #expect(try candidates(entries, developer: true).values.map(\.name) == ["Stable Linux"])
+    let experimental = try candidates(entries, developer: true, experimental: true)
+    #expect(experimental.values.map(\.name) == ["Experimental Linux"])
+    #expect(try ReleaseCatalog.packageURL(try #require(experimental.values.first?.package), repository: ReleaseCatalog.productionRepository).absoluteString == "https://cdn.gravitylinux.org/os/fixture-experimental.zip")
+    #expect(try candidates([image()], developer: true, experimental: true).isEmpty)
+    // Channel selection cannot bypass firmware or hardware requirements.
+    preview["supported_fw"] = ["wrong-version"]
+    #expect(try candidates([preview], developer: true, experimental: true).isEmpty)
+    preview["supported_fw"] = ["26.6.2"]; preview["supported_boards"] = ["another-board"]
+    #expect(try candidates([preview], developer: true, experimental: true).isEmpty)
 }
 
 @Test func legacyM4ImageDoesNotBecomeANeoCandidate() throws {
     let legacy = image()
     #expect(try candidates([legacy]).count == 1)
     #expect(try candidates([legacy], board: J700.profile, developer: true).isEmpty)
+    #expect(try candidates([legacy], board: J713.profile).isEmpty)
+    #expect(try candidates([image("Air Linux", boards: ["j713"])], board: J713.profile).count == 1)
+    #expect(try candidates([image("Mini Linux", boards: ["j773g"])], board: J713.profile).isEmpty)
     let neo = image("Neo Linux", boards: ["j700"])
     #expect(try candidates([neo], board: J700.profile, developer: true).count == 1)
     #expect(try candidates([neo]).isEmpty)

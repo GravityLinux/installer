@@ -5,7 +5,10 @@ import CInstallerSupport
 
 public struct InstallerError: LocalizedError, Sendable {
     public let message: String
-    public init(_ message: String) { self.message = message }
+    public let didBeginMutation: Bool
+    public init(_ message: String, didBeginMutation: Bool = false) {
+        self.message = message; self.didBeginMutation = didBeginMutation
+    }
     public var errorDescription: String? { message }
 }
 func require(_ condition: @autoclosure () throws -> Bool, _ message: String) throws {
@@ -126,20 +129,98 @@ public struct SystemCommands: CommandRunning {
         process.standardOutput = stdout; process.standardError = stderr
         if let input {
             let stdin = Pipe(); process.standardInput = stdin
+            _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
             try process.run()
-            try stdin.fileHandleForWriting.write(contentsOf: input)
-            try stdin.fileHandleForWriting.close()
+            var writeError: Error?
+            do { try stdin.fileHandleForWriting.write(contentsOf: input) }
+            catch { writeError = error }
+            try? stdin.fileHandleForWriting.close()
             process.waitUntilExit()
+            if process.terminationStatus == 0, let writeError {
+                let ns = writeError as NSError
+                if ns.domain != NSPOSIXErrorDomain || ns.code != Int(EPIPE) { throw writeError }
+            }
         } else {
             process.standardInput = FileHandle.nullDevice
             try process.run(); process.waitUntilExit()
         }
         let data = try Data(contentsOf: out)
         if process.terminationStatus != 0 {
-            let detail = String(decoding: (try Data(contentsOf: err)) + data.prefix(131072), as: UTF8.self)
+            let errData = readBounded(err, limit: 131_072)
+            let detail = String(decoding: errData + data.prefix(131_072), as: UTF8.self)
             throw InstallerError("\(URL(fileURLWithPath: executable).lastPathComponent) failed (\(process.terminationStatus)). \(detail)")
         }
         return data
+    }
+}
+func readBounded(_ url: URL, limit: Int) -> Data {
+    guard let handle = try? FileHandle(forReadingFrom: url) else { return Data() }
+    defer { try? handle.close() }
+    let size = (try? handle.seekToEnd()) ?? 0
+    if size > UInt64(limit) {
+        _ = try? handle.seek(toOffset: size - UInt64(limit))
+        return Data("... (stderr truncated)\n".utf8) + ((try? handle.read(upToCount: limit)) ?? Data())
+    }
+    _ = try? handle.seek(toOffset: 0)
+    return (try? handle.read(upToCount: limit)) ?? Data()
+}
+enum TemporaryDirectoryRegistry {
+    private static let lock = NSLock()
+    private static var directories: Set<String> = []
+    private static var mounts: Set<String> = []
+    static func registerDirectory(_ path: String) {
+        lock.lock(); directories.insert(path); lock.unlock()
+    }
+    static func unregisterDirectory(_ path: String) {
+        lock.lock(); directories.remove(path); lock.unlock()
+    }
+    static func registerMount(_ path: String) {
+        lock.lock(); mounts.insert(path); lock.unlock()
+    }
+    static func unregisterMount(_ path: String) {
+        lock.lock(); mounts.remove(path); lock.unlock()
+    }
+    static func activeDirectories() -> [String] {
+        lock.lock(); defer { lock.unlock() }; return Array(directories)
+    }
+    static func cleanupAll() {
+        lock.lock()
+        let activeMounts = Array(mounts)
+        let activeDirs = Array(directories)
+        mounts.removeAll()
+        directories.removeAll()
+        lock.unlock()
+        for mount in activeMounts {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+            process.arguments = ["detach", "-force", mount]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            if (try? process.run()) != nil { process.waitUntilExit() }
+        }
+        for path in activeDirs {
+            try? FileManager.default.removeItem(atPath: path)
+        }
+    }
+}
+public enum ProcessSignalSupport {
+    private static let lock = NSLock()
+    private static var sources: [DispatchSourceSignal] = []
+    private static let signalQueue = DispatchQueue(label: "org.gravitylinux.installer.signals")
+    public static func ignoreBrokenPipe() { signal(SIGPIPE, SIG_IGN) }
+    public static func installCleanupHandlers() {
+        lock.lock(); defer { lock.unlock() }
+        guard sources.isEmpty else { return }
+        for sig in [SIGINT, SIGTERM] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: signalQueue)
+            source.setEventHandler {
+                TemporaryDirectoryRegistry.cleanupAll()
+                exit(128 + sig)
+            }
+            source.resume()
+            sources.append(source)
+        }
     }
 }
 final class TemporaryDirectory {
@@ -147,8 +228,38 @@ final class TemporaryDirectory {
     init(prefix: String = "gravity") throws {
         url = fm.temporaryDirectory.appending("\(prefix)-\(UUID().uuidString)")
         try fm.createDirectory(at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        TemporaryDirectoryRegistry.registerDirectory(url.path)
     }
-    deinit { try? fm.removeItem(at: url) }
+    deinit {
+        TemporaryDirectoryRegistry.unregisterDirectory(url.path)
+        try? fm.removeItem(at: url)
+    }
+}
+
+func posixRead(_ fd: Int32, maxBytes: Int = 4096) throws -> Data? {
+    var buffer = [UInt8](repeating: 0, count: maxBytes)
+    while true {
+        let n = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+        if n > 0 { return Data(buffer.prefix(n)) }
+        if n == 0 { return Data() }
+        if errno == EINTR { continue }
+        if errno == EAGAIN || errno == EWOULDBLOCK { return nil }
+        if errno == EIO { return Data() }
+        throw InstallerError("Stream read failed (errno \(errno))")
+    }
+}
+
+func posixWriteAll(_ fd: Int32, data: Data) throws {
+    try data.withUnsafeBytes { raw in
+        guard let base = raw.baseAddress else { return }
+        var offset = 0
+        while offset < raw.count {
+            let n = Darwin.write(fd, base.advanced(by: offset), raw.count - offset)
+            if n > 0 { offset += n; continue }
+            if n < 0 && errno == EINTR { continue }
+            throw InstallerError("Stream write failed (errno \(errno))")
+        }
+    }
 }
 
 extension SystemCommands {
@@ -161,7 +272,8 @@ extension SystemCommands {
         var fd: Int32 = -1
         let pid = strings.withUnsafeMutableBufferPointer { argv in executable.withCString { gravity_spawn_pty($0, argv.baseAddress, &fd) } }
         try require(pid > 0 && fd >= 0, "Could not create an authentication terminal")
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        _ = fcntl(fd, F_SETNOSIGPIPE, 1)
+        defer { close(fd) }
         var pending = "", answers = 0, passwords = 0
         var passwordSent = false
         var reaped = false
@@ -171,7 +283,7 @@ extension SystemCommands {
                 let readable = gravity_poll_readable(fd, 100)
                 try require(readable >= 0, "Authentication terminal failed")
                 if readable > 0 {
-                    let data = handle.availableData
+                    guard let data = try posixRead(fd, maxBytes: 4096) else { continue }
                     if data.isEmpty { break }
                     pending += String(decoding: data, as: UTF8.self).lowercased()
                     lastActivity = Date()
@@ -192,7 +304,7 @@ extension SystemCommands {
                 }
                 if let response {
                     answers += 1; try require(answers <= 12, "Apple authentication failed; check your macOS administrator login")
-                    try handle.write(contentsOf: Data((response + "\n").utf8)); pending = ""
+                    try posixWriteAll(fd, data: Data((response + "\n").utf8)); pending = ""
                     lastActivity = Date()
                 }
             }

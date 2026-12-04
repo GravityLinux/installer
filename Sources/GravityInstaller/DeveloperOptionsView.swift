@@ -42,7 +42,7 @@ import GravityCore
                             }
                             HStack(spacing: 12) {
                                 Text("Release channel").font(InstallerTheme.font(13, .medium))
-                                ReleaseChannelPicker(selection: $draft.options.releaseChannel).frame(width: 80, height: 28)
+                                ReleaseChannelPicker(selection: $draft.options.releaseChannel).frame(width: 120, height: 28)
                                 Spacer()
                             }
                             VStack(alignment: .leading, spacing: 14) {
@@ -86,19 +86,19 @@ private struct ReleaseChannelPicker: NSViewRepresentable {
     final class Coordinator: NSObject {
         var selection: Binding<String>
         init(_ selection: Binding<String>) { self.selection = selection }
-        @objc func changed(_ button: NSPopUpButton) { selection.wrappedValue = button.indexOfSelectedItem == 1 ? "nightly" : "stable" }
+        @objc func changed(_ button: NSPopUpButton) { selection.wrappedValue = button.indexOfSelectedItem == 1 ? "experimental" : "stable" }
     }
     func makeCoordinator() -> Coordinator { Coordinator($selection) }
     func makeNSView(context: Context) -> NSPopUpButton {
         let button = NSPopUpButton(frame: .zero, pullsDown: false)
-        button.addItems(withTitles: ["Stable", "Nightly"]); button.autoenablesItems = false
+        button.addItems(withTitles: ["Stable", "Experimental"]); button.autoenablesItems = false
         button.target = context.coordinator; button.action = #selector(Coordinator.changed(_:))
         button.font = NSFont(name: "Geist-Regular", size: 13); button.setAccessibilityLabel("Release channel")
         return button
     }
     func updateNSView(_ button: NSPopUpButton, context: Context) {
         context.coordinator.selection = $selection
-        button.selectItem(at: selection == "nightly" ? 1 : 0)
+        button.selectItem(at: selection == "stable" ? 0 : 1)
     }
 }
 
@@ -140,12 +140,42 @@ private struct ReleaseChannelPicker: NSViewRepresentable {
 private struct DeveloperWindowAttachment: NSViewRepresentable {
     let preview: Bool
     let resolved: (NSWindow) -> Void
-    func makeNSView(context: Context) -> NSView { NSView() }
+    func makeNSView(context: Context) -> NSView { DeveloperWindowHostView(preview: preview, resolved: resolved) }
     func updateNSView(_ view: NSView, context: Context) {
-        guard !preview else { return }
-        DispatchQueue.main.async {
-            guard let window = view.window else { return }
-            resolved(window); DeveloperOptionsWindow.fit(window)
+        guard let host = view as? DeveloperWindowHostView else { return }
+        host.preview = preview
+        host.resolved = resolved
+        host.syncIfNeeded()
+    }
+}
+private final class DeveloperWindowHostView: NSView {
+    var preview: Bool
+    var resolved: (NSWindow) -> Void
+    private weak var lastWindow: NSWindow?
+    private var lastFittingHeight: CGFloat = 0
+    init(preview: Bool, resolved: @escaping (NSWindow) -> Void) {
+        self.preview = preview; self.resolved = resolved
+        super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        syncIfNeeded()
+    }
+    override func layout() {
+        super.layout()
+        syncIfNeeded()
+    }
+    func syncIfNeeded() {
+        guard !preview, let window else { return }
+        if lastWindow !== window {
+            lastWindow = window
+            resolved(window)
+        }
+        let fittingHeight = ceil(window.contentView?.fittingSize.height ?? 0)
+        if fittingHeight > 100 && abs(fittingHeight - lastFittingHeight) > 0.5 {
+            lastFittingHeight = fittingHeight
+            DispatchQueue.main.async { DeveloperOptionsWindow.fit(window) }
         }
     }
 }

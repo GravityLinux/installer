@@ -80,6 +80,10 @@ public final class InstallerApplicationLock {
         guard let app, let distribution = try InstallerDistribution.read(from: app), URL(fileURLWithPath: distribution.installationPath).standardizedFileURL == app.standardizedFileURL else { return nil }
         return try InstallerApplicationLock(app: app, exclusive: false)
     }
+    public static func acquireForCurrentProcess(arguments: [String] = Array(CommandLine.arguments.dropFirst()), bundleURL: URL = Bundle.main.bundleURL) throws -> InstallerApplicationLock? {
+        guard arguments.first != "--deploy-app" else { return nil }
+        return try acquireIfInstalled(app: bundleURL.pathExtension == "app" ? bundleURL : nil)
+    }
     deinit { _ = flock(descriptor, LOCK_UN); close(descriptor) }
 }
 

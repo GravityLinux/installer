@@ -14,7 +14,7 @@ public enum InstallStep: String, Codable, CaseIterable, Sendable {
         case .package: return "Opening the Gravity Linux package"
         case .stage1: return "Downloading the startup bootloader"
         case .ipsw: return "Opening Apple restore firmware"
-        case .validateRecovery: return "Checking recovery compatibility"
+        case .validateRecovery: return "Checking recovery compatibility, this may take a while"
         case .decodeRecovery: return "Decoding recovery"
         case .verifyRecovery: return "Verifying recovery"
         case .resize: return "Making room for Gravity Linux"
@@ -117,6 +117,61 @@ public typealias EventSink = @Sendable (InstallEvent) -> Void
 public enum InstallationMode: String, Codable, Sendable {
     case linux, uefi, bootloader
 }
+public enum SoftwareKind: String, Codable, Equatable, Sendable {
+    case desktopKDE, desktopGNOME, desktopSway, minimal, uefiOnly, tetheredBoot, custom
+    public var isDesktop: Bool {
+        switch self {
+        case .desktopKDE, .desktopGNOME, .desktopSway: return true
+        case .minimal, .uefiOnly, .tetheredBoot, .custom: return false
+        }
+    }
+}
+public struct SoftwareDescription: Codable, Equatable, Sendable {
+    public let kind: SoftwareKind
+    public let title: String
+    public let summary: String
+    public let symbolName: String
+    public let badge: String?
+    public let isRecommended: Bool
+    public init(kind: SoftwareKind, title: String, summary: String, symbolName: String, badge: String? = nil, isRecommended: Bool = false) {
+        self.kind = kind; self.title = title; self.summary = summary
+        self.symbolName = symbolName; self.badge = badge; self.isRecommended = isRecommended
+    }
+    public static func resolve(name: String, mode: InstallationMode, developer: Bool) -> SoftwareDescription {
+        if mode == .bootloader {
+            return SoftwareDescription(kind: .tetheredBoot, title: "Tethered boot",
+                summary: "Bootloader only in a development configuration",
+                symbolName: "chevron.left.forwardslash.chevron.right", badge: "Developer")
+        }
+        if mode == .uefi {
+            let title = name.lowercased().contains("minimal") ? "Minimal" : name
+            return SoftwareDescription(kind: .uefiOnly, title: title,
+                summary: "Just the startup firmware, to install another distribution",
+                symbolName: "square.3.layers.3d", badge: developer ? "Developer" : nil)
+        }
+        let lower = name.lowercased()
+        if lower.contains("kde") || lower.contains("plasma") {
+            return SoftwareDescription(kind: .desktopKDE, title: "KDE Plasma",
+                summary: "Familiar and customizable.", symbolName: "desktopcomputer", isRecommended: true)
+        }
+        if lower.contains("gnome") {
+            return SoftwareDescription(kind: .desktopGNOME, title: "GNOME",
+                summary: "Calm and focused, with fewer settings.", symbolName: "desktopcomputer")
+        }
+        if lower.contains("sway") {
+            return SoftwareDescription(kind: .desktopSway, title: "Sway",
+                summary: "Tiling windows, driven by the keyboard.", symbolName: "desktopcomputer")
+        }
+        if lower.contains("minimal") {
+            return SoftwareDescription(kind: .minimal, title: "Minimal",
+                summary: "Command line only, no desktop", symbolName: "terminal",
+                badge: developer ? "Developer" : nil)
+        }
+        return SoftwareDescription(kind: .custom, title: name,
+            summary: "Command line only, no desktop", symbolName: "terminal",
+            badge: developer ? "Developer" : nil)
+    }
+}
 public struct Software: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
@@ -124,7 +179,35 @@ public struct Software: Codable, Identifiable, Equatable, Sendable {
     public let recommendedBytes: Int64
     public let developer: Bool
     public var mode: InstallationMode = .linux
+    public var kind: SoftwareKind
+    public var presentation: SoftwareDescription
+    public init(id: String, name: String, minimumBytes: Int64, recommendedBytes: Int64, developer: Bool,
+                mode: InstallationMode = .linux, kind: SoftwareKind? = nil, presentation: SoftwareDescription? = nil) {
+        self.id = id; self.name = name; self.minimumBytes = minimumBytes
+        self.recommendedBytes = recommendedBytes; self.developer = developer; self.mode = mode
+        let resolved = presentation ?? SoftwareDescription.resolve(name: name, mode: mode, developer: developer)
+        self.kind = kind ?? resolved.kind
+        self.presentation = resolved
+    }
+    enum CodingKeys: String, CodingKey {
+        case id, name, minimumBytes, recommendedBytes, developer, mode, kind, presentation
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try c.decode(String.self, forKey: .id)
+        let name = try c.decode(String.self, forKey: .name)
+        let minimumBytes = try c.decode(Int64.self, forKey: .minimumBytes)
+        let recommendedBytes = try c.decode(Int64.self, forKey: .recommendedBytes)
+        let developer = try c.decode(Bool.self, forKey: .developer)
+        let mode = try c.decodeIfPresent(InstallationMode.self, forKey: .mode) ?? .linux
+        let presentation = try c.decodeIfPresent(SoftwareDescription.self, forKey: .presentation)
+            ?? SoftwareDescription.resolve(name: name, mode: mode, developer: developer)
+        let kind = try c.decodeIfPresent(SoftwareKind.self, forKey: .kind) ?? presentation.kind
+        self.init(id: id, name: name, minimumBytes: minimumBytes, recommendedBytes: recommendedBytes,
+                  developer: developer, mode: mode, kind: kind, presentation: presentation)
+    }
 }
+public enum StorageTargetKind: String, Codable, Sendable { case resize, free }
 public struct StorageTarget: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
@@ -134,6 +217,14 @@ public struct StorageTarget: Codable, Identifiable, Equatable, Sendable {
     public let maximumBytes: Int64
     public var unavailableReason: String? = nil
     public var existingFreeBytes: Int64? = nil
+    public init(id: String, name: String, kind: String, totalBytes: Int64, freeBytes: Int64,
+                maximumBytes: Int64, unavailableReason: String? = nil, existingFreeBytes: Int64? = nil) {
+        self.id = id; self.name = name; self.kind = kind; self.totalBytes = totalBytes
+        self.freeBytes = freeBytes; self.maximumBytes = maximumBytes
+        self.unavailableReason = unavailableReason; self.existingFreeBytes = existingFreeBytes
+    }
+    public var targetKind: StorageTargetKind { kind == "resize" ? .resize : .free }
+    public var isResizable: Bool { targetKind == .resize }
     public var unallocatedBytes: Int64 { kind == "free" ? alignDown(totalBytes) : existingFreeBytes ?? 0 }
     public var diagramTotalBytes: Int64 { totalBytes + (kind == "resize" ? unallocatedBytes : 0) }
     /// Existing free space is used first. macOS is only ever shrunk.
@@ -145,12 +236,68 @@ public struct StorageTarget: Codable, Identifiable, Equatable, Sendable {
     }
     public func boundedAllocation(_ requestedBytes: Int64) -> Int64 { min(maximumBytes, max(0, alignDown(requestedBytes))) }
     public func canAllocate(_ allocation: Int64, minimumBytes: Int64) -> Bool { allocation >= alignDown(minimumBytes) && allocation <= maximumBytes }
+    public func canHost(_ software: Software) -> Bool { unavailableReason == nil && maximumBytes >= alignDown(software.minimumBytes) }
+}
+public enum MaintenanceOperation: String, Codable, CaseIterable, Sendable {
+    case repair, upgrade, uninstall
+    public var title: String {
+        switch self {
+        case .repair: return "Repair"
+        case .upgrade: return "Upgrade firmware"
+        case .uninstall: return "Uninstall"
+        }
+    }
+    public var subtitle: String {
+        switch self {
+        case .repair: return "Fix startup problems. Your files and settings in Gravity Linux are kept."
+        case .upgrade: return "Update the Gravity Linux startup firmware to match your version of macOS."
+        case .uninstall: return "Remove Gravity Linux and give its space back to macOS."
+        }
+    }
+    public var iconName: String {
+        switch self {
+        case .repair: return "wrench"
+        case .upgrade: return "cpu"
+        case .uninstall: return "trash"
+        }
+    }
+    public var actionTitle: String { self == .uninstall ? "Uninstall" : "Install" }
+    public var reviewHeading: String { self == .uninstall ? "Review and uninstall" : "Review and install" }
+    public var confirmationWord: String { rawValue.uppercased() }
 }
 public struct ExistingInstallation: Codable, Identifiable, Sendable {
     public let id: String
     public let name: String
     public let needsFinalization: Bool
     public let canUninstall: Bool
+    public var canRepair: Bool = true
+    public var canUpgrade: Bool = true
+    public var isIncomplete: Bool = false
+    public var availableOperations: [MaintenanceOperation] {
+        var ops: [MaintenanceOperation] = []
+        if canRepair { ops.append(.repair) }
+        if canUpgrade { ops.append(.upgrade) }
+        if canUninstall { ops.append(.uninstall) }
+        return ops
+    }
+    public init(id: String, name: String, needsFinalization: Bool, canUninstall: Bool,
+                canRepair: Bool = true, canUpgrade: Bool = true, isIncomplete: Bool = false) {
+        self.id = id; self.name = name; self.needsFinalization = needsFinalization; self.canUninstall = canUninstall
+        self.canRepair = canRepair; self.canUpgrade = canUpgrade; self.isIncomplete = isIncomplete
+    }
+    enum CodingKeys: String, CodingKey {
+        case id, name, needsFinalization, canUninstall, canRepair, canUpgrade, isIncomplete
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        needsFinalization = try c.decode(Bool.self, forKey: .needsFinalization)
+        canUninstall = try c.decode(Bool.self, forKey: .canUninstall)
+        canRepair = try c.decodeIfPresent(Bool.self, forKey: .canRepair) ?? true
+        canUpgrade = try c.decodeIfPresent(Bool.self, forKey: .canUpgrade) ?? true
+        isIncomplete = try c.decodeIfPresent(Bool.self, forKey: .isIncomplete) ?? false
+    }
 }
 public struct Inspection: Codable, Sendable {
     public let model: String
@@ -174,6 +321,16 @@ public struct InstallSelection: Codable, Equatable, Sendable {
         self.targetID = targetID; self.softwareID = softwareID; self.bytes = bytes; self.name = name
     }
 }
+public struct PlanChange: Codable, Equatable, Sendable {
+    public enum Kind: String, Codable, Sendable {
+        case storage, existingSpace, unallocatedGap, partitions, modeSummary, bootSelection
+    }
+    public let kind: Kind
+    public let summary: String
+    public init(kind: Kind, summary: String) {
+        self.kind = kind; self.summary = summary
+    }
+}
 public struct InstallPlan: Codable, Identifiable, Sendable {
     public let id: String
     public let selection: InstallSelection
@@ -181,8 +338,38 @@ public struct InstallPlan: Codable, Identifiable, Sendable {
     public let software: Software
     public let macOSAfterBytes: Int64?
     public let changes: [String]
+    public var structuredChanges: [PlanChange] = []
     public var fingerprint: String? = nil
     public var policyFingerprint: String? = nil
+
+    public var modeSummaryText: String? {
+        let notes = structuredChanges.filter { $0.kind == .modeSummary }.map(\.summary)
+        return notes.isEmpty ? nil : notes.joined(separator: ". ") + "."
+    }
+
+    public init(id: String, selection: InstallSelection, target: StorageTarget, software: Software,
+                macOSAfterBytes: Int64?, changes: [String], structuredChanges: [PlanChange] = [],
+                fingerprint: String? = nil, policyFingerprint: String? = nil) {
+        self.id = id; self.selection = selection; self.target = target; self.software = software
+        self.macOSAfterBytes = macOSAfterBytes; self.changes = changes
+        self.structuredChanges = structuredChanges
+        self.fingerprint = fingerprint; self.policyFingerprint = policyFingerprint
+    }
+    enum CodingKeys: String, CodingKey {
+        case id, selection, target, software, macOSAfterBytes, changes, structuredChanges, fingerprint, policyFingerprint
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        selection = try c.decode(InstallSelection.self, forKey: .selection)
+        target = try c.decode(StorageTarget.self, forKey: .target)
+        software = try c.decode(Software.self, forKey: .software)
+        macOSAfterBytes = try c.decodeIfPresent(Int64.self, forKey: .macOSAfterBytes)
+        changes = try c.decode([String].self, forKey: .changes)
+        structuredChanges = try c.decodeIfPresent([PlanChange].self, forKey: .structuredChanges) ?? []
+        fingerprint = try c.decodeIfPresent(String.self, forKey: .fingerprint)
+        policyFingerprint = try c.decodeIfPresent(String.self, forKey: .policyFingerprint)
+    }
 
     public func hasSameReview(as other: InstallPlan) -> Bool {
         selection == other.selection && target.id == other.target.id && target.kind == other.target.kind
@@ -205,11 +392,24 @@ public struct EngineConfiguration: Sendable {
     public var developerOptions = DeveloperOptions()
     public var boardDeveloper: Bool { developer && developerOptions.allowUnsupportedMacs }
     public var bypassImageChecks: Bool { developer && developerOptions.bypassImageChecks }
-    public var downloadCache: URL? {
-        guard developer && developerOptions.keepDownloads else { return nil }
-        return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.appendingPathComponent("org.gravitylinux.installer/downloads", isDirectory: true)
+    public var experimentalImages: Bool { developer && developerOptions.experimentalImages }
+    public var allowsUsernameEditing: Bool { geteuid() == 0 || demo }
+    public static func resolveDownloadCache(
+        developer: Bool,
+        keepDownloads: Bool,
+        effectiveUID: uid_t = geteuid(),
+        userCachesDirectory: URL? = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+    ) -> URL? {
+        guard developer && keepDownloads else { return nil }
+        if effectiveUID == 0 {
+            return URL(fileURLWithPath: "/Library/Caches/org.gravitylinux.installer/downloads", isDirectory: true)
+        }
+        return userCachesDirectory?.appendingPathComponent("org.gravitylinux.installer/downloads", isDirectory: true)
     }
-    var policyFingerprint: String { Data("\(boardDeveloper):\(bypassImageChecks)".utf8).sha256 }
+    public var downloadCache: URL? {
+        Self.resolveDownloadCache(developer: developer, keepDownloads: developerOptions.keepDownloads)
+    }
+    var policyFingerprint: String { Data("\(boardDeveloper):\(bypassImageChecks):\(experimentalImages)".utf8).sha256 }
     public var demo = false
     public init(resourceDirectory: URL, appBundle: URL? = nil, stage2URL: URL? = nil, demo: Bool = false,
                 catalogURL: URL = ReleaseCatalog.productionURL, repositoryURL: URL = ReleaseCatalog.productionRepository) {
@@ -220,6 +420,7 @@ public struct EngineConfiguration: Sendable {
 public struct DeveloperOptions: Equatable, Sendable {
     public var customCDN = ""
     public var releaseChannel = "stable"
+    public var experimentalImages: Bool { ["experimental", "nightly"].contains(releaseChannel) }
     public var bypassImageChecks = false
     public var allowUnsupportedMacs = false
     public var verboseLogging = true
@@ -227,10 +428,13 @@ public struct DeveloperOptions: Equatable, Sendable {
     public init() {}
     public func sources(defaultCatalog: URL, defaultRepository: URL) throws -> (catalog: URL, repository: URL) {
         let text = customCDN.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty || releaseChannel != "stable" else { return (defaultCatalog, defaultRepository) }
-        guard let base = text.isEmpty ? defaultRepository : URL(string: text), ["stable", "nightly"].contains(releaseChannel) else { throw InstallerError("Enter a valid CDN URL and release channel.") }
+        // Both channels share one catalog. Keep the old saved Nightly value
+        // as an alias for Experimental, without requiring another CDN endpoint.
+        guard ["stable", "experimental", "nightly"].contains(releaseChannel) else { throw InstallerError("Enter a valid release channel.") }
+        guard !text.isEmpty else { return (defaultCatalog, defaultRepository) }
+        guard let base = URL(string: text) else { throw InstallerError("Enter a valid CDN URL.") }
         try ReleaseCatalog.validateSource(base)
-        return (base.appendingPathComponent(releaseChannel == "nightly" ? "installer-dev/installer_data.json" : "installer/installer_data.json"), base)
+        return (base.appendingPathComponent("installer/installer_data.json"), base)
     }
 }
 public enum GuideLinks {
@@ -253,20 +457,21 @@ public struct SoftwareTemplate: Codable, Sendable {
     let name: String, default_os_name: String, boot_object: String
     let package: String?, icon: String?, next_object: String?
     let expert: Bool
+    let experimental: Bool
     let extras: [String]?
     let partitions: [PartitionTemplate]
     let mode: InstallationMode
     let supported_boards: [String]?, supported_devices: [String]?, supported_fw: [String]?
     public init(name: String, mode: InstallationMode, bootObject: String = "m1n1.bin", package: URL? = nil,
                 partitions: [PartitionTemplate] = [], defaultOSName: String = "Gravity Linux", icon: String? = nil,
-                nextObject: String? = nil, developer: Bool = false, extras: [URL] = []) {
+                nextObject: String? = nil, developer: Bool = false, experimental: Bool = false, extras: [URL] = []) {
         self.name = name; self.mode = mode; boot_object = bootObject; self.package = package?.absoluteString
         self.partitions = partitions; default_os_name = defaultOSName; self.icon = icon; next_object = nextObject
-        expert = developer; self.extras = extras.map(\.absoluteString)
+        expert = developer; self.experimental = experimental; self.extras = extras.map(\.absoluteString)
         supported_boards = nil; supported_devices = nil; supported_fw = nil
     }
     enum CodingKeys: String, CodingKey {
-        case name, default_os_name, boot_object, package, icon, next_object, expert, extras, partitions
+        case name, default_os_name, boot_object, package, icon, next_object, expert, experimental, extras, partitions
         case mode = "install_mode"
         case supported_boards, supported_devices, supported_fw
     }
@@ -279,6 +484,7 @@ public struct SoftwareTemplate: Codable, Sendable {
         icon = try values.decodeIfPresent(String.self, forKey: .icon)
         next_object = try values.decodeIfPresent(String.self, forKey: .next_object)
         expert = try values.decodeIfPresent(Bool.self, forKey: .expert) ?? false
+        experimental = try values.decodeIfPresent(Bool.self, forKey: .experimental) ?? false
         extras = try values.decodeIfPresent([String].self, forKey: .extras)
         partitions = try values.decodeIfPresent([PartitionTemplate].self, forKey: .partitions) ?? []
         mode = try values.decodeIfPresent(InstallationMode.self, forKey: .mode) ?? .linux

@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import Foundation
+
+enum InstallPreflight {
+    static let minimumRetainedWorkingSpaceBytes: Int64 = 1 * 1024 * 1024 * 1024
+    static let estimatedDownloadCacheBufferBytes: Int64 = 3 * 1024 * 1024 * 1024
+
+    static func validateTimeMachineSnapshots(commands: CommandRunning) throws {
+        let output = try commands.run("/usr/bin/tmutil", ["listlocalsnapshots", "/"], input: nil)
+        let lines = String(decoding: output, as: UTF8.self)
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("Snapshots for disk") }
+        try require(lines.isEmpty,
+            "Time Machine local snapshots (\(lines.count)) may prevent shrinking macOS. Delete local snapshots in Terminal (tmutil deletelocalsnapshots) or wait for backups to finish, then try again.")
+    }
+
+    static func validateFileVaultConversion(container: [String: Any], commands: CommandRunning) throws {
+        for volume in array(container["Volumes"]) {
+            if volume["CryptoMigrationOn"] as? Bool == true ||
+                volume["EncryptionProgress"] != nil ||
+                volume["DecryptionProgress"] != nil {
+                throw InstallerError("FileVault encryption or decryption is currently in progress on Macintosh HD. Wait for conversion to finish before resizing macOS.")
+            }
+        }
+        if let statusData = try? commands.run("/usr/bin/fdesetup", ["status"], input: nil) {
+            let status = String(decoding: statusData, as: UTF8.self).lowercased()
+            if status.contains("in progress") || status.contains("converting") || status.contains("paused") {
+                throw InstallerError("FileVault encryption or decryption is currently in progress. Wait for it to finish before resizing macOS.")
+            }
+        }
+    }
+
+    static func validateTemporaryFreeSpace(requiredBytes: Int64, temporaryDirectory: URL = fm.temporaryDirectory) throws {
+        let free = try fm.attributesOfFileSystem(forPath: temporaryDirectory.path)
+        try require(int(free[.systemFreeSize]) >= requiredBytes,
+            "Need at least \(sizeText(requiredBytes)) of temporary free space to validate recovery and stage installation files.")
+    }
+
+    static func validateMacOSWorkingHeadroom(
+        macOSFreeBytes: Int64,
+        shrinkBytes: Int64,
+        macOSReserveBytes: Int64,
+        workingBufferBytes: Int64,
+        cacheReserveBytes: Int64
+    ) throws {
+        guard shrinkBytes > 0 else { return }
+        let requiredFreeBeforeShrink = shrinkBytes + macOSReserveBytes + workingBufferBytes + cacheReserveBytes
+        try require(
+            macOSFreeBytes >= requiredFreeBeforeShrink,
+            "Macintosh HD needs \(sizeText(requiredFreeBeforeShrink)) free before shrinking (\(sizeText(shrinkBytes)) for the installation, \(sizeText(macOSReserveBytes)) macOS reserve, and \(sizeText(workingBufferBytes + cacheReserveBytes)) temporary working space), but only \(sizeText(macOSFreeBytes)) is available."
+        )
+    }
+
+    static func pendingRemotePackageCacheBytes(template: SoftwareTemplate, archive: ZIPArchive?, packageURL: URL?, hasCache: Bool) throws -> Int64 {
+        guard hasCache, let archive, let packageURL, !packageURL.isFileURL else { return 0 }
+        var seen = Set<String>()
+        var total: Int64 = 0
+        func addEntry(_ name: String) throws {
+            let entry = try archive.entry(name)
+            if seen.insert(entry.name).inserted { total += entry.compressedSize }
+        }
+        if let icon = template.icon { try addEntry(icon) }
+        for partition in template.layout {
+            if let image = partition.image { try addEntry(image) }
+            if let source = partition.source {
+                let prefix = source.hasSuffix("/") ? source : source + "/"
+                for entry in archive.entries where entry.name.hasPrefix(prefix) {
+                    if seen.insert(entry.name).inserted { total += entry.compressedSize }
+                }
+            }
+        }
+        return total
+    }
+
+    static func validateTemplatePreflight(
+        template: SoftwareTemplate,
+        selectionBytes: Int64,
+        stubBytes: Int64,
+        archive: ZIPArchive?,
+        extrasCheck: (URL) throws -> Void = { _ = try HTTPRangeSource($0) }
+    ) throws {
+        let expansion = template.expandable ? selectionBytes - stubBytes - (try template.minimum) : 0
+        if let icon = template.icon {
+            guard let archive else { throw InstallerError("Release image has no package") }
+            _ = try archive.entry(icon)
+        }
+        for partition in template.layout {
+            let plannedSize = try partition.bytes + (partition.expand == true ? expansion : 0)
+            try require(plannedSize > 0, "Invalid planned partition size for \(partition.name)")
+            if let image = partition.image {
+                guard let archive else { throw InstallerError("Release image has no package") }
+                let entry = try archive.entry(image)
+                try require(entry.size <= plannedSize && entry.size % 4096 == 0,
+                    "Linux image exceeds its partition or is not aligned to 4 KiB")
+            }
+            if let source = partition.source {
+                guard let archive else { throw InstallerError("Release image has no package") }
+                try archive.validateTree(source)
+            }
+        }
+        let hasEFI = template.layout.contains { $0.type.uppercased() == "EFI" }
+        if let next = template.next_object, template.mode != .bootloader {
+            try require(hasEFI, "Chainloading requires an EFI partition")
+            try require(!next.isEmpty && next.canBeConverted(to: .ascii) && !next.contains("\n") && !next.contains("\0"),
+                "Invalid m1n1 variables")
+        }
+        if let extras = template.extras, !extras.isEmpty, template.mode != .bootloader {
+            try require(hasEFI, "Additional files require an EFI partition")
+            for value in extras {
+                guard let url = URL(string: value), url.scheme == "https", !url.lastPathComponent.isEmpty else {
+                    throw InstallerError("Extras require HTTPS")
+                }
+                try extrasCheck(url)
+            }
+        }
+    }
+}

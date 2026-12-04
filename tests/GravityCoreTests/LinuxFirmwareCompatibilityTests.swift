@@ -6,10 +6,11 @@ import Testing
 /// Export synthetic inputs and native outputs for the separately shipped Linux
 /// consumer's integration suite. No Python runtime is used by the macOS app.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["GRAVITY_FIRMWARE_COMPAT_FIXTURES"] != nil),
-      arguments: ["j700", "j773g"])
+      arguments: ["j700", "j773g", "j713"])
 func exportLinuxFirmwareCompatibilityFixtures(boardID: String) throws {
     let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["GRAVITY_FIRMWARE_COMPAT_FIXTURES"]!).appending(boardID)
-    try writeLinuxFirmwareFixture(boardID: boardID, root: root)
+    if boardID == "j713" { try J713FirmwareFixture(root).collectAndRebuild() }
+    else { try writeLinuxFirmwareFixture(boardID: boardID, root: root) }
 }
 
 @Test func j773gCollectionAndArchiveRebuildMatchWithBothRadioCalibrations() throws {
@@ -43,7 +44,7 @@ private func writeLinuxFirmwareFixture(boardID: String, root: URL) throws {
         }
         let bluetooth = FirmwareFile(name: J700FirmwareCollectors.bluetoothName, data: Data("synthetic-bluetooth-not-an-Apple-binary".utf8))
         let camera = FirmwareFile(name: J700FirmwareCollectors.cameraName, data: j700Setfile(1))
-        try write(bluetooth.data, to: saved.appending(bluetooth.name)); try write(camera.data, to: saved.appending(camera.name))
+        try write(bluetooth.data, to: saved.appending(bluetooth.name))
         try write(Data("synthetic-audio-tuning".utf8), to: saved.appending("audio/AID44/fixture.bin"))
         let metadata: [String: Any] = ["version": 1, "board": boardID, "wifi_address": address, "calibration_generated_locally": true,
             "factory_sha256": factory.sha256, "camera_sha256": camera.data.sha256, "bluetooth_sha256": bluetooth.data.sha256,
@@ -51,7 +52,17 @@ private func writeLinuxFirmwareFixture(boardID: String, root: URL) throws {
         try write(jsonData(metadata), to: saved.appending("metadata.json"))
         let package = try FirmwarePackage(expected)
         try package.add(J700FirmwareCollectors.wifi(raw.appending("neo-wifi"))); try package.add(calibration)
-        try package.add([bluetooth, camera]); try package.add(Multitouch.files(raw.appending("fud_firmware"), requireTrackpadFor: boardID))
+        try package.add(bluetooth)
+        try write(camera.data, to: source.appending("usr/libexec/appleh16camerad"))
+        // Qualify synthetic data only inside the test, through the same shared
+        // collector and archive layout used by J700Firmware in production.
+        let pin = J700FirmwareCollectors.cameraSetfile
+        let fixture = ISPSetfile(board: pin.board, name: pin.name, magic: pin.magic,
+            size: pin.size, sections: pin.sections, sha256: camera.data.sha256,
+            requiresModuleCalibration: pin.requiresModuleCalibration)
+        _ = try ISPData(setfile: fixture, archiveName: "neo-board-data")
+            .collect(from: source, raw: raw, into: package)
+        try package.add(Multitouch.files(raw.appending("fud_firmware"), requireTrackpadFor: boardID))
         try package.close()
         // The Linux test replaces only the Bluetooth release hash for this
         // explicit synthetic fixture. Production always enforces the real pin.

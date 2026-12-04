@@ -9,13 +9,36 @@ final class MountedRecovery {
     var url: URL { temporary.url }
     init(image: URL, commands: CommandRunning) throws {
         self.commands = commands; temporary = try TemporaryDirectory(prefix: "gravity-mount")
-        _ = try commands.run("/usr/bin/hdiutil", ["attach", "-readonly", "-nobrowse", "-mountpoint", url.path, image.path], input: nil)
+        TemporaryDirectoryRegistry.registerMount(url.path)
+        do {
+            _ = try commands.run("/usr/bin/hdiutil", ["attach", "-readonly", "-nobrowse", "-mountpoint", url.path, image.path], input: nil)
+        } catch {
+            TemporaryDirectoryRegistry.unregisterMount(url.path)
+            throw error
+        }
     }
     func detach() throws {
-        if !detached { _ = try commands.run("/usr/bin/hdiutil", ["detach", url.path], input: nil); detached = true }
+        if !detached {
+            _ = try commands.run("/usr/bin/hdiutil", ["detach", url.path], input: nil)
+            TemporaryDirectoryRegistry.unregisterMount(url.path)
+            detached = true
+        }
     }
     private var detached = false
-    deinit { if !detached { _ = try? commands.run("/usr/bin/hdiutil", ["detach", url.path], input: nil) } }
+    deinit {
+        if !detached {
+            _ = try? commands.run("/usr/bin/hdiutil", ["detach", url.path], input: nil)
+            TemporaryDirectoryRegistry.unregisterMount(url.path)
+        }
+    }
+}
+extension RestoreProfile {
+    var temporaryWorkingSpaceBytes: Int64 {
+        switch encoding {
+        case .aea: return 5 * 1024 * 1024 * 1024
+        case .dmg: return 3 * 1024 * 1024 * 1024
+        }
+    }
 }
 final class RecoveryImage {
     let temporary: TemporaryDirectory
@@ -25,10 +48,8 @@ final class RecoveryImage {
     init(archive: ZIPArchive, member: String, profile: RestoreProfile, commands: CommandRunning,
          validateFirmware: (URL) throws -> Void, events: @escaping EventSink) throws {
         try require(member == profile.member, "Unqualified recovery image: \(profile.version): \(member)")
-        let free = try fm.attributesOfFileSystem(forPath: fm.temporaryDirectory.path)
-        let required: Int64
-        switch profile.encoding { case .aea: required = 4 * 1024 * 1024 * 1024; case .dmg: required = 2 * 1024 * 1024 * 1024 }
-        try require(int(free[.systemFreeSize]) >= required, "Need at least \(sizeText(required)) of temporary free space to validate recovery")
+        let required = profile.temporaryWorkingSpaceBytes
+        try InstallPreflight.validateTemporaryFreeSpace(requiredBytes: required)
         temporary = try TemporaryDirectory(prefix: "gravity-recovery"); url = temporary.url.appending("BaseSystem.dmg")
         events(InstallEvent(.validateRecovery))
         switch profile.encoding {
@@ -106,7 +127,17 @@ public enum BootObject {
         result.pad(to: alignment); return result
     }
     public static func variables(_ data: Data) throws -> [String] {
-        guard let marker = data.range(of: Data("STACKBOT".utf8)), let end = data[marker.upperBound...].firstIndex(of: 0), let text = String(data: data.subdata(in: marker.upperBound..<end), encoding: .ascii) else {
+        guard let marker = data.range(of: Data("STACKBOT".utf8), options: .backwards) else {
+            throw InstallerError("Could not read the installed m1n1 variables")
+        }
+        var start = marker.upperBound
+        let logoMagic = Data("m1n1_logo_256128".utf8)
+        if data[start...].starts(with: logoMagic) {
+            let logoSize = (256 * 256 + 128 * 128) * 4
+            try require(data.count - start > logoMagic.count + logoSize, "Truncated m1n1 boot logo or missing boot variables")
+            start += logoMagic.count + logoSize
+        }
+        guard let end = data[start...].firstIndex(of: 0), let text = String(data: data.subdata(in: start..<end), encoding: .ascii) else {
             throw InstallerError("Could not read the installed m1n1 variables")
         }
         return text.components(separatedBy: "\n").filter { !$0.isEmpty }

@@ -17,7 +17,7 @@ void *gravity_inflate_create(void) {
 }
 int gravity_inflate(void *state, const uint8_t *input, size_t *input_size, uint8_t *output, size_t *output_size) {
     z_stream *s = state;
-    s->next_in = (Bytef *)input; s->avail_in = (uInt)*input_size;
+    s->next_in = (*input_size > 0) ? (Bytef *)input : Z_NULL; s->avail_in = (uInt)*input_size;
     s->next_out = output; s->avail_out = (uInt)*output_size;
     int result = inflate(s, Z_NO_FLUSH);
     *input_size -= s->avail_in; *output_size -= s->avail_out;
@@ -55,7 +55,8 @@ int gravity_spawn_pty(const char *executable, char *const argv[], int *master) {
     int fd = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
     if (fd < 0) return -1;
     if (grantpt(fd) || unlockpt(fd)) { close(fd); return -1; }
-    const char *name = ptsname(fd);
+    char name[128];
+    if (ptsname_r(fd, name, sizeof(name)) != 0) { close(fd); return -1; }
     int slave = open(name, O_RDWR | O_NOCTTY);
     if (slave < 0) { close(fd); return -1; }
     pid_t pid = fork();
@@ -63,6 +64,9 @@ int gravity_spawn_pty(const char *executable, char *const argv[], int *master) {
         close(fd); setsid(); ioctl(slave, TIOCSCTTY, 0);
         dup2(slave, 0); dup2(slave, 1); dup2(slave, 2);
         if (slave > 2) close(slave);
+        int maxfd = getdtablesize();
+        if (maxfd <= 0 || maxfd > 8192) maxfd = 8192;
+        for (int i = 3; i < maxfd; i++) close(i);
         execv(executable, argv); _exit(127);
     }
     close(slave);
@@ -78,6 +82,17 @@ int gravity_poll_readable(int fd, int milliseconds) {
     struct pollfd p = {fd, POLLIN, 0};
     int result;
     do { result = poll(&p, 1, milliseconds); } while (result < 0 && errno == EINTR);
+    return result;
+}
+int gravity_poll_fds(int fd1, int fd2, int milliseconds, int *ready1, int *ready2) {
+    struct pollfd p[2] = {
+        {fd1, POLLIN, 0},
+        {fd2, POLLIN, 0}
+    };
+    int result;
+    do { result = poll(p, 2, milliseconds); } while (result < 0 && errno == EINTR);
+    if (ready1) *ready1 = (result > 0 && (p[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0) ? 1 : 0;
+    if (ready2) *ready2 = (result > 0 && (p[1].revents & (POLLIN | POLLHUP | POLLERR)) != 0) ? 1 : 0;
     return result;
 }
 int gravity_terminal_echo(int fd) {

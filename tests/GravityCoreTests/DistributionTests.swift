@@ -126,3 +126,29 @@ private final class DistributionFixture {
     } catch { #expect(error.localizedDescription.contains("Set INSTALLER_BASE")) }
     #expect(try fm.contentsOfDirectory(atPath: fixture.applications.path).isEmpty)
 }
+@Test func bootstrapEscalatesWithSudoWhenExistingAppIsReadOnlyEvenIfApplicationsDirIsWritable() throws {
+    guard geteuid() != 0 else { return }
+    let fixture = try DistributionFixture()
+    // Pre-create an existing Gravity Installer.app that is NOT writable, inside a writable Applications dir.
+    let existingApp = fixture.applications.appending("Gravity Installer.app")
+    try write(Data("locked".utf8), to: existingApp.appending("Contents/Info.plist"))
+    try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: existingApp.path)
+    defer { _ = try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: existingApp.path) }
+
+    do {
+        // Fork so the child is never a process group leader, then setsid() to detach
+        // /dev/tty so real sudo rejects escalation immediately without prompting.
+        _ = try SystemCommands().run(
+            "/usr/bin/env",
+            fixture.environment + [
+                "/usr/bin/perl", "-MPOSIX=setsid", "-e",
+                "my $pid = fork(); die $! unless defined $pid; if ($pid) { waitpid($pid, 0); exit($? >> 8); } setsid() > 0 or die $!; exec '/bin/sh', '-s', '--', '--update'"
+            ],
+            input: Data(contentsOf: fixture.bootstrap)
+        )
+        Issue.record("Expected bootstrap to escalate via sudo when existing app is read-only")
+    } catch {
+        #expect(error.localizedDescription.contains("sudo:"))
+    }
+    #expect(try String(contentsOf: existingApp.appending("Contents/Info.plist")) == "locked")
+}

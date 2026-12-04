@@ -4,6 +4,7 @@ import AppKit
 import GravityCore
 
 enum Screen: Int { case checking = -1, welcome, storage, software, review, installing, restart, finalize, complete, existing, failure, removed, unsupported }
+
 @MainActor final class InstallerModel: ObservableObject {
     @Published var screen: Screen = .checking
     @Published var inspection: Inspection?
@@ -12,6 +13,7 @@ enum Screen: Int { case checking = -1, welcome, storage, software, review, insta
     @Published var progress = InstallEvent(.inspecting)
     @Published var details: [String] = []
     @Published var error: String?
+    @Published var softwareLoadError: String?
     @Published var supportIssue: BoardSupportError?
     @Published var failureTitle = "Couldn’t check this Mac"
     @Published var changesMayHaveStarted = false
@@ -23,7 +25,7 @@ enum Screen: Int { case checking = -1, welcome, storage, software, review, insta
     @Published var targetID = ""
     @Published var softwareID = ""
     @Published var volumeName = "Gravity Linux"
-    @Published var sizeGB: Double = 120
+    @Published var allocationBytes: Int64 = 120_000_000_000
     @Published var username = ""
     @Published var password = ""
     @Published var developer = false
@@ -35,45 +37,91 @@ enum Screen: Int { case checking = -1, welcome, storage, software, review, insta
     var engine: InstallerSession!
     var lastStep: InstallStep?
     var lastOperationTitle: String?
-    init() {
-        launch = try! LaunchOptions(); developer = launch.configuration.developer; developerOptions = launch.configuration.developerOptions
+    private var initialConfigurationError: String?
+
+    init(launch: LaunchOptions? = nil) {
+        if let resolved = launch ?? Launcher.initialLaunchOptions {
+            self.launch = resolved
+        } else {
+            do {
+                self.launch = try LaunchOptions()
+            } catch {
+                self.launch = try! LaunchOptions(["--demo"])
+                self.initialConfigurationError = error.localizedDescription
+            }
+        }
+        developer = self.launch.configuration.developer
+        developerOptions = self.launch.configuration.developerOptions
         createEngine()
     }
+
     func createEngine() {
-        let configuration = try! launch.resolvedConfiguration(developer: developer, options: developerOptions)
-        engine = InstallerSession(configuration: configuration) { [weak self] event in Task { @MainActor in self?.receive(event) } }
+        do {
+            let configuration = try launch.resolvedConfiguration(developer: developer, options: developerOptions)
+            engine = InstallerSession(configuration: configuration) { [weak self] event in
+                Task { @MainActor in self?.receive(event) }
+            }
+        } catch {
+            self.error = error.localizedDescription
+            if engine == nil {
+                engine = InstallerSession(configuration: launch.configuration) { [weak self] event in
+                    Task { @MainActor in self?.receive(event) }
+                }
+            }
+        }
     }
+
     func applyDeveloperOptions(enabled: Bool, options: DeveloperOptions) async {
-        let previous = screen, oldTarget = targetID, oldSoftware = softwareID, oldSize = sizeGB
+        let previous = screen, oldTarget = targetID, oldSoftware = softwareID, oldBytes = allocationBytes
         if !launch.configuration.demo { DeveloperPreferences(enabled: enabled, options: options).save() }
         developer = enabled; developerOptions = options; developerSheet = false; createEngine(); await load()
         if inspection != nil && [.welcome, .storage, .software].contains(previous) {
-            if inspection?.targets.contains(where: { $0.id == oldTarget && $0.unavailableReason == nil }) == true { targetID = oldTarget; sizeGB = oldSize }
+            if inspection?.targets.contains(where: { $0.id == oldTarget && $0.unavailableReason == nil }) == true {
+                targetID = oldTarget; allocationBytes = oldBytes
+            }
             if inspection?.software.contains(where: { $0.id == oldSoftware }) == true { softwareID = oldSoftware }
             clampSize(); screen = previous
             if previous == .software { await chooseSoftware() }
         }
     }
+
     func receive(_ event: InstallEvent) {
-        if [InstallStep.resize, .createStub, .volumes, .partition, .securityPolicy, .reducedSecurity, .uninstall, .repair].contains(event.step) { changesMayHaveStarted = true }
         progress = event
         if lastStep != event.step || lastOperationTitle != event.title {
-            details.append(event.title + (event.detail.map { ": " + $0 } ?? "")); lastStep = event.step; lastOperationTitle = event.title
+            details.append(event.title + (event.detail.map { ": " + $0 } ?? ""))
+            lastStep = event.step; lastOperationTitle = event.title
             if details.count > 300 { details.removeFirst() }
         }
     }
+
+    var allowsUsernameEditing: Bool { launch.configuration.allowsUsernameEditing }
     var target: StorageTarget? { inspection?.targets.first { $0.id == targetID } }
     var software: Software? { inspection?.software.first { $0.id == softwareID } }
     var board: BoardPresentation? { inspection?.board ?? stage2?.board }
+    var selectedInstallation: ExistingInstallation? { inspection?.existing.first { $0.id == selectedExisting } }
+    var partitionLayout: PartitionLayout? { target.map { PartitionLayout(target: $0, requestedBytes: allocationBytes) } }
     var requiredInstallBytes: Int64 { software?.minimumBytes ?? inspection?.minimumInstallBytes ?? 30_000_000_000 }
     var maximumGB: Double { Double(target?.maximumBytes ?? 0) / 1e9 }
-    var allocationBytes: Int64 { target?.boundedAllocation(Int64((sizeGB * 1e9).rounded())) ?? Int64((sizeGB * 1e9).rounded()) }
+    var sizeGB: Double {
+        get { Double(allocationBytes) / 1e9 }
+        set { allocationBytes = StorageAllocation.clampedAllocationBytes(Int64((newValue * 1e9).rounded()), for: target) }
+    }
     var partitionTotalGB: Double { Double(target?.diagramTotalBytes ?? 0) / 1e9 }
     var partitionBoundaryGB: Double { partitionTotalGB - Double(allocationBytes) / 1e9 }
-    var macOSGB: Double { target.map { $0.kind == "resize" ? Double($0.totalBytes - $0.shrinkBytes(for: allocationBytes)) / 1e9 : 0 } ?? 0 }
-    var insufficientCapacity: Bool { target.map { !$0.canAllocate($0.maximumBytes, minimumBytes: requiredInstallBytes) } ?? true }
-    var validAllocation: Bool { target?.canAllocate(allocationBytes, minimumBytes: requiredInstallBytes) == true }
-    func setPartitionBoundaryGB(_ value: Double) { sizeGB = max(0, min(maximumGB, partitionTotalGB - value)) }
+    var macOSGB: Double { partitionLayout?.macOSGB ?? 0 }
+    var insufficientCapacity: Bool { StorageAllocation.hasInsufficientCapacity(on: target, requiredBytes: requiredInstallBytes) }
+    var validAllocation: Bool { StorageAllocation.isValidAllocation(allocationBytes, on: target, requiredBytes: requiredInstallBytes) }
+
+    func setPartitionBoundaryGB(_ value: Double, snap: Bool = false) {
+        guard let target else { return }
+        allocationBytes = StorageAllocation.allocationBytes(forBoundaryGB: value, target: target, snapToDisplayStep: snap)
+    }
+
+    func stepAllocation(increase: Bool) {
+        guard let target else { return }
+        allocationBytes = StorageAllocation.steppedAllocationBytes(currentBytes: allocationBytes, increase: increase, target: target)
+    }
+
     var active: Int {
         switch screen {
         case .storage: return 1
@@ -86,54 +134,90 @@ enum Screen: Int { case checking = -1, welcome, storage, software, review, insta
         default: return 0
         }
     }
+
     func load() async {
         guard !busy else { return }
-        busy = true; screen = .checking; error = nil; supportIssue = nil; inspection = nil; stage2 = nil; plan = nil; maintenance = nil
+        if let initialConfigurationError {
+            self.error = initialConfigurationError; screen = .failure; return
+        }
+        busy = true; screen = .checking; error = nil; softwareLoadError = nil; supportIssue = nil
+        inspection = nil; stage2 = nil; plan = nil; maintenance = nil
         failureTitle = "Couldn’t check this Mac"; changesMayHaveStarted = false
         defer { busy = false }
         do {
             _ = try await engine.checkBoardSupport()
             if launch.configuration.stage2URL != nil {
                 let status = try await engine.stage2Status(); stage2 = status; volumeName = status.name
-                if status.developerMode { developer = true; developerOptions.allowUnsupportedMacs = true }
+                if status.developerMode && (!developer || !developerOptions.allowUnsupportedMacs) {
+                    developer = true; developerOptions.allowUnsupportedMacs = true; createEngine()
+                }
                 screen = status.complete ? .complete : .finalize
             } else {
                 let info = try await engine.inspect(); inspection = info
                 softwareID = info.software.first?.id ?? ""
-                targetID = info.targets.first(where: { $0.unavailableReason == nil && $0.maximumBytes >= requiredInstallBytes })?.id ?? info.targets.first?.id ?? ""
-                sizeGB = Double(target?.unallocatedBytes ?? 0) / 1e9
+                let defaultTarget = StorageAllocation.defaultTarget(in: info, minimumBytes: requiredInstallBytes)
+                targetID = defaultTarget?.id ?? ""
+                allocationBytes = StorageAllocation.initialAllocationBytes(for: defaultTarget)
                 username = info.administrator; selectedExisting = info.existing.first?.id ?? ""
                 clampSize(); screen = info.existing.isEmpty ? .welcome : .existing
             }
-        } catch let issue as BoardSupportError { supportIssue = issue; screen = .unsupported }
-          catch { self.error = error.localizedDescription; screen = .failure }
+        } catch let issue as BoardSupportError {
+            supportIssue = issue; screen = .unsupported
+        } catch {
+            self.error = error.localizedDescription; screen = .failure
+        }
     }
-    func clampSize() { sizeGB = min(max(sizeGB, 0), max(0, maximumGB)) }
+
+    func clampSize() {
+        allocationBytes = StorageAllocation.clampedAllocationBytes(allocationBytes, for: target)
+    }
+
     func chooseSoftware() async {
         guard !busy else { return }
-        screen = .software; busy = true; error = nil
+        screen = .software; busy = true; error = nil; softwareLoadError = nil
         defer { busy = false }
         do {
             let choices = try await engine.availableSoftware()
             inspection?.software = choices
-            if !choices.contains(where: { $0.id == softwareID }) { softwareID = choices.first?.id ?? "" }
+            if !choices.contains(where: { $0.id == softwareID }) {
+                if let target {
+                    softwareID = StorageAllocation.compatibleSoftware(choices, for: target).first?.id ?? choices.first?.id ?? ""
+                } else {
+                    softwareID = choices.first?.id ?? ""
+                }
+            }
             clampSize()
-        } catch { self.error = error.localizedDescription }
+        } catch {
+            softwareLoadError = error.localizedDescription
+            self.error = error.localizedDescription
+        }
     }
+
     func review() async {
+        guard !busy else { return }
         busy = true; defer { busy = false }
         do {
             maintenance = nil
             plan = try await engine.plan(InstallSelection(targetID: targetID, softwareID: softwareID, bytes: allocationBytes, name: volumeName))
             screen = .review
-        } catch { self.error = error.localizedDescription }
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
-    func reviewMaintenance(_ operation: String) async {
+
+    func reviewMaintenance(_ operation: MaintenanceOperation) async {
+        guard !busy else { return }
         busy = true; defer { busy = false }
-        do { maintenance = try await engine.planMaintenance(installationID: selectedExisting, operation: operation); plan = nil; screen = .review }
-        catch { self.error = error.localizedDescription }
+        do {
+            maintenance = try await engine.planMaintenance(installationID: selectedExisting, operation: operation)
+            plan = nil; screen = .review
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
+
     func install() async {
+        guard !busy else { return }
         let auth = Credentials(username: username, password: password)
         password = ""; credentialsSheet = false; screen = .installing; busy = true; details = []; lastStep = nil
         changesMayHaveStarted = false
@@ -143,17 +227,29 @@ enum Screen: Int { case checking = -1, welcome, storage, software, review, insta
         do {
             if stage2 != nil { try await engine.finalize(credentials: auth); screen = .complete }
             else if let maintenance {
-                try await engine.maintain(planID: maintenance.id, credentials: auth); screen = maintenance.operation == "uninstall" ? .removed : .restart
+                try await engine.maintain(planID: maintenance.id, credentials: auth)
+                screen = maintenance.operation == .uninstall ? .removed : .restart
             } else if let plan { try await engine.install(planID: plan.id, credentials: auth); screen = .restart }
             else { throw InstallerError("Review an installation plan first") }
         } catch {
-            self.error = error.localizedDescription
-            if changesMayHaveStarted { screen = .failure }
-            else { screen = stage2 != nil ? .finalize : .review }
+            handleExecutionError(error)
         }
     }
+
+    func handleExecutionError(_ error: Error) {
+        let mutated = (error as? InstallerError)?.didBeginMutation ?? false
+        changesMayHaveStarted = mutated
+        self.error = error.localizedDescription
+        if mutated { screen = .failure }
+        else { screen = stage2 != nil ? .finalize : .review }
+    }
+
     func power(restart: Bool) async {
-        do { try await engine.powerOff(restart: restart); if launch.configuration.demo { error = "Demo: a real installation would \(restart ? "restart" : "shut down") now." } }
-        catch { self.error = error.localizedDescription }
+        do {
+            try await engine.powerOff(restart: restart)
+            if launch.configuration.demo { error = "Demo: a real installation would \(restart ? "restart" : "shut down") now." }
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 }

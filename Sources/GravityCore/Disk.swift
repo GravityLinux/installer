@@ -41,11 +41,27 @@ struct MacSystem {
         }
         if readOnly {
             let root = try plist(commands.run("/usr/sbin/diskutil", ["info", "-plist", "/"], input: nil))
-            bootMode = root["APFSSnapshot"] as? Bool == true && !string(root["APFSVolumeGroupID"]).isEmpty ? "macOS" : Self.environment(policy)
+            let rootVGID = string(root["APFSVolumeGroupID"])
+            let bus = string(root["BusProtocol"])
+            let virt = string(root["VirtualOrPhysical"])
+            let volName = string(root["VolumeName"]).lowercased()
+            let isDiskImage = bus == "Disk Image" || virt == "Virtual"
+            let isRecoveryChosen = chosen["one-true-recovery"] != nil || chosen["recovery-boot-mode"] != nil || text(chosen["boot-objects-path"]).lowercased().contains("recovery")
+            if (root["APFSSnapshot"] as? Bool == true && !rootVGID.isEmpty) || (!rootVGID.isEmpty && !isDiskImage) {
+                bootMode = "macOS"
+            } else if chosen["one-true-recovery"] != nil || text(chosen["recovery-boot-mode"]).lowercased().contains("one-true") {
+                bootMode = "one true recoveryOS"
+            } else if !root.isEmpty && rootVGID.isEmpty && root["APFSSnapshot"] as? Bool != true &&
+                        (isDiskImage || volName.contains("base system") || volName.hasPrefix("recovery") || isRecoveryChosen || string(root["MountPoint"]) == "/") {
+                bootMode = "recoveryOS"
+            } else {
+                bootMode = Self.environment(policy)
+            }
         } else { bootMode = Self.environment(policy) }
         macOS = string(try plist(URL(fileURLWithPath: "/System/Library/CoreServices/SystemVersion.plist"))["ProductVersion"])
         let console = String(decoding: try commands.run("/usr/sbin/scutil", [], input: Data("show State:/Users/ConsoleUser\n".utf8)), as: UTF8.self)
-        loginUser = console.components(separatedBy: "\n").first { $0.contains("kCGSSessionUserNameKey : ") }?.components(separatedBy: " : ").last?.trimmingCharacters(in: .whitespaces) ?? ""
+        let rawUser = console.components(separatedBy: "\n").first { $0.contains("kCGSSessionUserNameKey : ") }?.components(separatedBy: " : ").last?.trimmingCharacters(in: .whitespaces) ?? ""
+        loginUser = rawUser == "loginwindow" ? "" : rawUser
     }
     static func deviceTree(_ data: Data) throws -> [String: Any] {
         var raw = data
@@ -69,7 +85,7 @@ struct MacSystem {
         try SystemFirmware.validate(minimum: board.minimumSystemFirmware, commands: commands)
         try require(versionAtLeast(macOS, board.minimumMacOS), "Update macOS to \(board.minimumMacOS) or later before installing")
         try require(bootMode != "Unknown", "Could not determine the current boot environment")
-        if bootMode == "macOS" { try require(!loginUser.isEmpty && !["unknown", "_mbsetupuser"].contains(loginUser), "A macOS administrator must be logged in at the local console") }
+        if bootMode == "macOS" { try require(!loginUser.isEmpty && !["unknown", "_mbsetupuser", "loginwindow"].contains(loginUser), "A macOS administrator must be logged in at the local console") }
     }
 }
 
@@ -81,9 +97,9 @@ struct DiskPartition {
 }
 struct InstalledOS {
     let partition: DiskPartition, vgid: String, label: String, systemDevice: String, dataDevice: String
-    let system: URL, data: URL?, preboot: URL, recovery: URL, recoveryUUID: String, prebootUUID: String
+    let system: URL?, data: URL?, preboot: URL?, recovery: URL?, recoveryUUID: String, prebootUUID: String
     let stub: Bool, version: String, administrators: [String], paired: Bool, registered: Bool
-    var resources: URL { system.appending("Finish Installation.app/Contents/Resources") }
+    var resources: URL? { system?.appending("Finish Installation.app/Contents/Resources") }
 }
 final class DiskManager {
     let commands: CommandRunning
@@ -134,6 +150,10 @@ final class DiskManager {
     }
     func mount(_ name: String) throws -> URL {
         _ = try action(["mount", name]); let info = try get(["info", "-plist", name]); let path = string(info["MountPoint"])
+        try require(!path.isEmpty, "No mount point for \(name)"); return URL(fileURLWithPath: path)
+    }
+    func mountReadOnly(_ name: String) throws -> URL {
+        _ = try action(["mount", "readOnly", name]); let info = try get(["info", "-plist", name]); let path = string(info["MountPoint"])
         try require(!path.isEmpty, "No mount point for \(name)"); return URL(fileURLWithPath: path)
     }
     func addPartition(after: String, type: String, label: String, size: Int64, disk: String, leavingFreeBefore: Int64 = 0) throws -> DiskPartition {
@@ -224,31 +244,51 @@ final class DiskManager {
                 let mounted = array(snapshots?["MountedSnapshots"])
                 if mounted.count == 1 { mountName = string(mounted[0]["SnapshotBSD"]) }
             }
-            let systemMount: URL, prebootMount: URL, recoveryMount: URL, dataMount: URL?
+            let systemMount: URL?, prebootMount: URL?, recoveryMount: URL?, dataMount: URL?
+            var current = false
             if readOnly {
                 func mounted(_ name: String) throws -> URL? {
                     let path = string(try get(["info", "-plist", name])["MountPoint"])
                     return path.isEmpty ? nil : URL(fileURLWithPath: path)
                 }
                 let root = try get(["info", "-plist", "/"])
-                let current = string(root["APFSVolumeGroupID"]) == vgid
-                guard let mountedSystem = try mounted(mountName) ?? (current ? URL(fileURLWithPath: "/") : nil),
-                      let mountedPreboot = try mounted(string(preboot["DeviceIdentifier"])) ?? (current ? URL(fileURLWithPath: "/System/Volumes/Preboot") : nil) else { continue }
-                systemMount = mountedSystem; prebootMount = mountedPreboot
-                recoveryMount = try mounted(string(recovery["DeviceIdentifier"])) ?? URL(fileURLWithPath: "/System/Volumes/Recovery")
+                current = string(root["APFSVolumeGroupID"]) == vgid
+                systemMount = try mounted(mountName) ?? (current ? URL(fileURLWithPath: "/") : nil)
+                prebootMount = try mounted(string(preboot["DeviceIdentifier"])) ?? (current ? URL(fileURLWithPath: "/System/Volumes/Preboot") : nil)
+                recoveryMount = try mounted(string(recovery["DeviceIdentifier"])) ?? (current ? URL(fileURLWithPath: "/System/Volumes/Recovery") : nil)
                 dataMount = try mounted(dataName) ?? (current ? URL(fileURLWithPath: "/System/Volumes/Data") : nil)
             } else {
                 systemMount = try mount(mountName); prebootMount = try mount(string(preboot["DeviceIdentifier"])); recoveryMount = try mount(string(recovery["DeviceIdentifier"]))
                 dataMount = try? mount(dataName)
             }
             var version = ""
-            for filename in ["SystemVersion.plist", "SystemVersion-disabled.plist"] {
-                if let value = try? plist(systemMount.appending("System/Library/CoreServices/" + filename)) { version = string(value["ProductVersion"]); break }
+            if let systemMount {
+                for filename in ["SystemVersion.plist", "SystemVersion-disabled.plist"] {
+                    if let value = try? plist(systemMount.appending("System/Library/CoreServices/" + filename)) { version = string(value["ProductVersion"]); break }
+                }
             }
-            let admins = (try? plist(prebootMount.appending("\(vgid)/var/db/AdminUserRecoveryInfo.plist")))?.keys.sorted() ?? []
+            let admins = prebootMount.flatMap { try? plist($0.appending("\(vgid)/var/db/AdminUserRecoveryInfo.plist")).keys.sorted() } ?? []
             let policy = readOnly ? "" : String(decoding: (try? commands.run("/usr/bin/bputil", ["-d", "-v", vgid], input: nil)) ?? Data(), as: UTF8.self)
             let registered = policy.components(separatedBy: "\n").contains { $0.contains("(coih): ") && !$0.contains("absent") }
-            result.append(InstalledOS(partition: part, vgid: vgid, label: string(systemVolume["Name"]), systemDevice: systemName, dataDevice: dataName, system: systemMount, data: dataMount, preboot: prebootMount, recovery: recoveryMount, recoveryUUID: string(recovery["APFSVolumeUUID"]), prebootUUID: string(preboot["APFSVolumeUUID"]), stub: !fm.fileExists(atPath: systemMount.appending("Library").path), version: version, administrators: admins, paired: policy.contains(": Paired"), registered: registered))
+            let isStub: Bool
+            if let systemMount {
+                isStub = !fm.fileExists(atPath: systemMount.appending("Library").path)
+            } else {
+                let dataVolume = volumes.first { string($0["DeviceIdentifier"]) == dataName }
+                let hasMacOSOnlyRoles = volumes.contains { vol in
+                    (vol["Roles"] as? [String] ?? []).contains { $0 == "Update" || $0 == "VM" }
+                }
+                let ceiling = int(part.container["CapacityCeiling"])
+                let systemUsed = int(systemVolume["CapacityInUse"])
+                let dataUsed = int(dataVolume?["CapacityInUse"])
+                let systemLabel = string(systemVolume["Name"])
+                let dataLabel = string(dataVolume?["Name"])
+                let hasStubCapacity = ceiling > 0 && ceiling <= 16_000_000_000
+                let hasStubUsage = systemUsed > 0 && systemUsed < 1_500_000_000 && dataUsed < 500_000_000
+                let hasStubNaming = systemLabel.lowercased().contains("gravity") || systemLabel.lowercased().contains("asahi") || dataLabel == systemLabel + " - Data"
+                isStub = !current && !hasMacOSOnlyRoles && (hasStubCapacity || hasStubUsage || (hasStubNaming && systemUsed < 2_000_000_000))
+            }
+            result.append(InstalledOS(partition: part, vgid: vgid, label: string(systemVolume["Name"]), systemDevice: systemName, dataDevice: dataName, system: systemMount, data: dataMount, preboot: prebootMount, recovery: recoveryMount, recoveryUUID: string(recovery["APFSVolumeUUID"]), prebootUUID: string(preboot["APFSVolumeUUID"]), stub: isStub, version: version, administrators: admins, paired: policy.contains(": Paired"), registered: registered))
         }
         return result
     }

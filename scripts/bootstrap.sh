@@ -80,7 +80,15 @@ if true; then
     # The downloaded, verified native helper stages and atomically replaces the app.
     # All options are arguments, never shell code or administrator passwords.
     if [ "$installer_force" = 1 ]; then installer_deploy_flag=--force-deploy; else installer_deploy_flag=--gui; fi
-    if [ "$(id -u)" = 0 ] || [ -w "$installer_applications" ]; then
+    installer_can_write=0
+    if [ "$(id -u)" = 0 ]; then
+        installer_can_write=1
+    elif [ -w "$installer_applications" ]; then
+        if [ ! -e "$installer_app" ] || [ -w "$installer_app" ]; then
+            installer_can_write=1
+        fi
+    fi
+    if [ "$installer_can_write" = 1 ]; then
         "$installer_source" --deploy-app "$installer_app" --expected-release "$installer_version" --update-channel "$installer_channel" \
             --installer-base "$INSTALLER_BASE" --latest-url "$VERSION_FLAG" --catalog "$INSTALLER_DATA" --repository "$REPO_BASE" \
             "$installer_deploy_flag" > deployment.json

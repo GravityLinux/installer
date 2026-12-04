@@ -9,6 +9,9 @@ import GravityCore
         if model?.busy == true && model?.screen == .installing { NSSound.beep(); return .terminateCancel }
         return .terminateNow
     }
+    func applicationWillTerminate(_ notification: Notification) {
+        DeveloperOptionsWindow.shared.close()
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 @MainActor struct GravityApp: App {
@@ -164,10 +167,10 @@ private typealias T = InstallerTheme
             if let target = model.target {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack { Text(target.name); Spacer(); Text(sizeText(target.diagramTotalBytes)) }.font(T.font(12)).foregroundStyle(T.muted)
-                    PartitionDiagram(target: target, boundaryGB: Binding(get: { model.partitionBoundaryGB }, set: { model.setPartitionBoundaryGB($0) }))
+                    PartitionDiagram(target: target, boundaryGB: Binding(get: { model.partitionBoundaryGB }, set: { model.setPartitionBoundaryGB($0, snap: true) }), onStep: { model.stepAllocation(increase: $0) })
                     HStack(spacing: 16) {
                         Text("Partition size").font(T.font(13, .medium)).fixedSize()
-                        PartitionSizeSlider(value: Binding(get: { model.partitionBoundaryGB }, set: { model.setPartitionBoundaryGB($0) }), bounds: 0...max(1, model.partitionTotalGB))
+                        PartitionSizeSlider(value: Binding(get: { model.partitionBoundaryGB }, set: { model.setPartitionBoundaryGB($0, snap: true) }), bounds: 0...max(0, model.partitionTotalGB), onStep: { model.stepAllocation(increase: $0) })
                         Text(model.allocationBytes == 0 ? "0 GB" : sizeText(model.allocationBytes)).font(T.mono(13)).frame(width: 64, alignment: .trailing)
                     }.padding(.top, 10)
                     Text(storageHelp).font(T.font(12)).foregroundStyle(T.muted).lineSpacing(2)
@@ -189,27 +192,29 @@ private typealias T = InstallerTheme
     private var software: some View {
         VStack(alignment: .leading, spacing: 22) {
             heading("Choose your desktop", "Pick a desktop environment, or go without one.")
-            let desktops = (model.inspection?.software ?? []).filter { ["kde", "plasma", "gnome", "sway"].contains(where: $0.name.lowercased().contains) }
+            let items = model.inspection?.software ?? []
+            let desktops = items.filter { $0.kind.isDesktop }
             if !desktops.isEmpty {
                 HStack(alignment: .top, spacing: 14) { ForEach(desktops) { item in softwareCard(item) } }
             }
             VStack(spacing: 0) {
                 T.hairline.frame(height: 1)
-                ForEach((model.inspection?.software ?? []).filter { item in !desktops.contains(where: { $0.id == item.id }) }) { item in
+                ForEach(items.filter { !$0.kind.isDesktop }) { item in
                     Button { model.softwareID = item.id; model.clampSize() } label: {
                         HStack(spacing: 12) {
                             radio(selected: model.softwareID == item.id)
-                            Image(systemName: item.mode == .uefi ? "square.3.layers.3d" : item.mode == .bootloader ? "chevron.left.forwardslash.chevron.right" : "terminal").frame(width: 18)
-                            Text(item.mode == .bootloader ? "Tethered boot" : shortName(item.name)).font(T.font(14, .medium))
-                            Text(item.mode == .bootloader ? "Bootloader only in a development configuration" : item.mode == .uefi ? "Just the startup firmware, to install another distribution" : "Command line only, no desktop").font(T.font(12)).foregroundStyle(T.muted).fixedSize(horizontal: false, vertical: true)
+                            Image(systemName: item.presentation.symbolName).frame(width: 18)
+                            Text(item.presentation.title).font(T.font(14, .medium))
+                            Text(item.presentation.summary).font(T.font(12)).foregroundStyle(T.muted).fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 0)
-                            if item.developer || item.mode == .bootloader { Text("Developer").font(T.mono(12, .medium)).foregroundStyle(T.amber) }
+                            if let badge = item.presentation.badge { Text(badge).font(T.mono(12, .medium)).foregroundStyle(T.amber) }
                         }.padding(.vertical, 12).padding(.horizontal, 8).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }.buttonStyle(.plain).overlay(RoundedRectangle(cornerRadius: 8).stroke(model.softwareID == item.id ? T.accent : .clear, lineWidth: 2))
                     T.hairline.frame(height: 1)
                 }
             }
             if model.busy { HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Checking available images…").font(T.font(13)).foregroundStyle(T.muted) } }
+            else if let loadError = model.softwareLoadError { Text("Couldn’t load available images from the CDN: \(loadError)").font(T.font(13)).foregroundStyle(T.muted) }
             else if (model.inspection?.software.isEmpty ?? true) { Text("No compatible images are currently available from the CDN for this board.").font(T.font(13)).foregroundStyle(T.muted) }
             if model.software != nil && !model.validAllocation {
                 Text(model.insufficientCapacity ? "You need more space on this Mac for this image." : "Go back and give Gravity Linux at least \(sizeText(model.requiredInstallBytes)).").font(T.font(13)).foregroundStyle(T.muted)
@@ -219,7 +224,7 @@ private typealias T = InstallerTheme
     }
     private var review: some View {
         VStack(alignment: .leading, spacing: 24) {
-            heading(model.maintenance?.operation == "uninstall" ? "Review and uninstall" : "Review and install", "This is everything that will happen. Nothing has changed on your Mac so far.")
+            heading(model.maintenance?.operation.reviewHeading ?? "Review and install", "This is everything that will happen. Nothing has changed on your Mac so far.")
             if let plan = model.plan {
                 GeometryReader { g in
                     HStack(spacing: 4) {
@@ -232,15 +237,15 @@ private typealias T = InstallerTheme
                 }.frame(height: 10)
                 VStack(spacing: 0) {
                     T.hairline.frame(height: 1)
-                    reviewRow(plan.target.kind == "resize" ? "macOS" : "Storage",
-                        plan.macOSAfterBytes.map { "Shrinks from \(sizeText(plan.target.totalBytes)) to \(sizeText($0))" } ?? (plan.target.kind == "resize" ? "Keeps its current \(sizeText(plan.target.totalBytes)) size" : "Use existing unallocated space"),
-                        detail: plan.target.kind == "resize" ? "Your files, apps and settings stay exactly as they are" : "macOS keeps its current partition size")
+                    reviewRow(plan.target.isResizable ? "macOS" : "Storage",
+                        plan.macOSAfterBytes.map { "Shrinks from \(sizeText(plan.target.totalBytes)) to \(sizeText($0))" } ?? (plan.target.isResizable ? "Keeps its current \(sizeText(plan.target.totalBytes)) size" : "Use existing unallocated space"),
+                        detail: plan.target.isResizable ? "Your files, apps and settings stay exactly as they are" : "macOS keeps its current partition size")
                     reviewRow("Gravity Linux", "New \(sizeText(plan.selection.bytes)) space")
                     if plan.target.unusedBytes(for: plan.selection.bytes) > 0 { reviewRow("Unallocated", "\(sizeText(plan.target.unusedBytes(for: plan.selection.bytes))) between macOS and Gravity Linux") }
                     reviewRow("Software", plan.software.name)
                 }
-                if plan.software.mode != .linux {
-                    Text(plan.changes.filter { $0.hasPrefix("Create only") || $0.hasPrefix("Leave ") }.joined(separator: ". ") + ".").font(T.font(12)).foregroundStyle(T.muted).lineSpacing(2)
+                if plan.software.mode != .linux, let modeSummary = plan.modeSummaryText {
+                    Text(modeSummary).font(T.font(12)).foregroundStyle(T.muted).lineSpacing(2)
                 }
                 if model.developer && model.developerOptions.bypassImageChecks { Text("Downloaded Linux image verification is disabled in Developer Options. Apple recovery and firmware verification remain enabled.").font(T.font(12)).foregroundStyle(T.amber) }
             }
@@ -248,7 +253,7 @@ private typealias T = InstallerTheme
                 VStack(spacing: 0) { ForEach(maintenance.changes, id: \.self) { reviewRow("Change", $0) } }
             }
             Spacer(minLength: 0)
-            Text("Clicking \(model.maintenance?.operation == "uninstall" ? "Uninstall" : "Install") starts the changes above. You’ll be asked for your Mac’s administrator password.").font(T.font(13)).foregroundStyle(T.muted).lineSpacing(2)
+            Text("Clicking \(model.maintenance?.operation.actionTitle ?? "Install") starts the changes above. You’ll be asked for your Mac’s administrator password.").font(T.font(13)).foregroundStyle(T.muted).lineSpacing(2)
         }
     }
     private func reviewRow(_ label: String, _ value: String, detail: String? = nil) -> some View {
@@ -354,24 +359,27 @@ private typealias T = InstallerTheme
     }
     private var existing: some View {
         VStack(alignment: .leading, spacing: 28) {
-            heading("Gravity Linux is already on this Mac", model.inspection?.existing.first(where: { $0.id == model.selectedExisting })?.name ?? "Choose an installation to repair, update, or remove.")
+            heading("Gravity Linux is already on this Mac", model.selectedInstallation?.name ?? "Choose an installation to repair, update, or remove.")
             if (model.inspection?.existing.count ?? 0) > 1 { Picker("Installation", selection: $model.selectedExisting) { ForEach(model.inspection?.existing ?? []) { Text($0.name).tag($0.id) } } }
             VStack(spacing: 0) {
                 T.hairline.frame(height: 1)
-                existingAction("Repair", "Fix startup problems. Your files and settings in Gravity Linux are kept.", icon: "wrench", operation: "repair")
-                existingAction("Upgrade firmware", "Update the Gravity Linux startup firmware to match your version of macOS.", icon: "cpu", operation: "upgrade")
-                existingAction("Uninstall", "Remove Gravity Linux and give its space back to macOS.", icon: "trash", operation: "uninstall").disabled(model.inspection?.existing.first(where: { $0.id == model.selectedExisting })?.canUninstall != true)
+                existingAction(.repair).disabled(model.busy || model.selectedInstallation?.canRepair != true)
+                existingAction(.upgrade).disabled(model.busy || model.selectedInstallation?.canUpgrade != true)
+                existingAction(.uninstall).disabled(model.busy || model.selectedInstallation?.canUninstall != true)
+            }
+            if model.selectedInstallation?.isIncomplete == true {
+                note("The previous installation did not finish. Uninstall it to reclaim its space, then run the installer again.", icon: "exclamationmark.triangle")
             }
             Spacer(minLength: 0)
             Text("Want a fresh start? Uninstall first, then run the installer again.").font(T.font(13)).foregroundStyle(T.muted)
         }
     }
-    private func existingAction(_ title: String, _ subtitle: String, icon: String, operation: String) -> some View {
+    private func existingAction(_ operation: MaintenanceOperation) -> some View {
         VStack(spacing: 0) {
             Button { Task { await model.reviewMaintenance(operation) } } label: {
                 HStack(spacing: 16) {
-                    Image(systemName: icon).font(.system(size: 22)).frame(width: 24)
-                    VStack(alignment: .leading, spacing: 4) { Text(title).font(T.font(15, .medium)); Text(subtitle).font(T.font(13)).foregroundStyle(T.muted).fixedSize(horizontal: false, vertical: true) }
+                    Image(systemName: operation.iconName).font(.system(size: 22)).frame(width: 24)
+                    VStack(alignment: .leading, spacing: 4) { Text(operation.title).font(T.font(15, .medium)); Text(operation.subtitle).font(T.font(13)).foregroundStyle(T.muted).fixedSize(horizontal: false, vertical: true) }
                     Spacer(minLength: 0); Image(systemName: "chevron.right").font(.system(size: 14)).foregroundStyle(T.muted)
                 }.padding(.vertical, 20).padding(.horizontal, 8).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain)
@@ -409,19 +417,13 @@ private typealias T = InstallerTheme
     private func softwareCard(_ item: Software) -> some View {
         Button { model.softwareID = item.id; model.clampSize() } label: {
             VStack(alignment: .leading, spacing: 10) {
-                DesktopPreview(name: item.name).frame(height: 92).clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
-                HStack(spacing: 8) { radio(selected: model.softwareID == item.id); Text(shortName(item.name)).font(T.font(14, .medium)) }.padding(.horizontal, 4)
-                (Text(desktopDescription(item.name)) + Text(shortName(item.name) == "KDE Plasma" ? " Recommended" : "").foregroundColor(T.accent))
+                DesktopPreview(kind: item.kind).frame(height: 92).clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
+                HStack(spacing: 8) { radio(selected: model.softwareID == item.id); Text(item.presentation.title).font(T.font(14, .medium)) }.padding(.horizontal, 4)
+                (Text(item.presentation.summary) + Text(item.presentation.isRecommended ? " Recommended" : "").foregroundColor(T.accent))
                     .font(T.font(12)).foregroundStyle(T.muted).lineSpacing(2).frame(maxWidth: .infinity, minHeight: 34, alignment: .topLeading).padding(.horizontal, 4)
             }.padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 12).frame(maxWidth: .infinity, alignment: .leading)
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(model.softwareID == item.id ? T.accent : T.hairline, lineWidth: model.softwareID == item.id ? 2 : 1))
         }.buttonStyle(.plain).accessibilityLabel(item.name).accessibilityAddTraits(model.softwareID == item.id ? .isSelected : [])
-    }
-    private func shortName(_ name: String) -> String {
-        let n = name.lowercased(); return n.contains("kde") || n.contains("plasma") ? "KDE Plasma" : n.contains("gnome") ? "GNOME" : n.contains("sway") ? "Sway" : n.contains("minimal") ? "Minimal" : name
-    }
-    private func desktopDescription(_ name: String) -> String {
-        let n = name.lowercased(); return n.contains("kde") || n.contains("plasma") ? "Familiar and customizable." : n.contains("gnome") ? "Calm and focused, with fewer settings." : "Tiling windows, driven by the keyboard."
     }
     private var footer: some View {
         HStack(spacing: 12) {
@@ -433,15 +435,15 @@ private typealias T = InstallerTheme
                 PillButton(title: "Continue", primary: true) { model.clampSize(); Task { await model.chooseSoftware() } }.disabled(!model.validAllocation || model.busy)
             case .software: PillButton(title: "Go Back") { model.screen = .storage }; PillButton(title: "Continue", primary: true) { Task { await model.review() } }.disabled(model.software == nil || !model.validAllocation || model.busy)
             case .review:
-                PillButton(title: "Go Back") { model.screen = model.maintenance == nil ? .software : .existing }
-                PillButton(title: model.maintenance?.operation == "uninstall" ? "Uninstall" : "Install", primary: true) { model.credentialsSheet = true }
-            case .restart: PillButton(title: "Restart Later") { NSApp.terminate(nil) }; PillButton(title: "Shut Down", primary: true) { Task { await model.power(restart: false) } }
+                PillButton(title: "Go Back") { model.screen = model.maintenance == nil ? .software : .existing }.disabled(model.busy)
+                PillButton(title: model.maintenance?.operation.actionTitle ?? "Install", primary: true) { model.credentialsSheet = true }.disabled(model.busy)
+            case .restart: PillButton(title: "Restart Later") { NSApp.terminate(nil) }; PillButton(title: "Shut Down", primary: true) { Task { await model.power(restart: false) } }.disabled(model.busy)
             case .finalize:
                 if model.stage2?.in1TR != true || model.stage2?.paired != true {
                     PillButton(title: "Show Steps Again") { model.screen = .restart }
-                    PillButton(title: "Shut Down", primary: true) { Task { await model.power(restart: false) } }
-                } else { PillButton(title: "Finalize Installation", primary: true) { model.credentialsSheet = true }.disabled(model.stage2?.ready != true) }
-            case .complete: PillButton(title: "Restart", primary: true) { Task { await model.power(restart: true) } }
+                    PillButton(title: "Shut Down", primary: true) { Task { await model.power(restart: false) } }.disabled(model.busy)
+                } else { PillButton(title: "Finalize Installation", primary: true) { model.credentialsSheet = true }.disabled(model.stage2?.ready != true || model.busy) }
+            case .complete: PillButton(title: "Restart", primary: true) { Task { await model.power(restart: true) } }.disabled(model.busy)
             case .failure: PillButton(title: "Quit") { NSApp.terminate(nil) }; PillButton(title: "Check This Mac Again", primary: true) { model.error = nil; Task { await model.load() } }
             case .unsupported:
                 PillButton(title: "Quit") { NSApp.terminate(nil) }
@@ -476,22 +478,22 @@ private typealias T = InstallerTheme
                 }
             }
             VStack(spacing: 12) {
-                HStack(spacing: 12) { Text("Username").frame(width: 84, alignment: .trailing); TextField("", text: $model.username).textFieldStyle(.plain).font(T.font(14)).padding(.horizontal, 10).frame(height: 32).overlay(RoundedRectangle(cornerRadius: 6).stroke(T.border, lineWidth: 1)).disabled(geteuid() != 0 && !model.launch.configuration.demo).accessibilityLabel("Username") }
-                HStack(spacing: 12) { Text("Password").frame(width: 84, alignment: .trailing); SecureField("", text: $model.password).textFieldStyle(.plain).font(T.font(14)).padding(.horizontal, 10).frame(height: 32).overlay(RoundedRectangle(cornerRadius: 6).stroke(T.border, lineWidth: 1)).accessibilityLabel("Password").onSubmit { if !model.password.isEmpty && !model.username.isEmpty { Task { await model.install() } } } }
+                HStack(spacing: 12) { Text("Username").frame(width: 84, alignment: .trailing); TextField("", text: $model.username).textFieldStyle(.plain).font(T.font(14)).padding(.horizontal, 10).frame(height: 32).overlay(RoundedRectangle(cornerRadius: 6).stroke(T.border, lineWidth: 1)).disabled(!model.allowsUsernameEditing).accessibilityLabel("Username") }
+                HStack(spacing: 12) { Text("Password").frame(width: 84, alignment: .trailing); SecureField("", text: $model.password).textFieldStyle(.plain).font(T.font(14)).padding(.horizontal, 10).frame(height: 32).overlay(RoundedRectangle(cornerRadius: 6).stroke(T.border, lineWidth: 1)).accessibilityLabel("Password").onSubmit { if !model.password.isEmpty && !model.username.isEmpty && !model.busy { Task { await model.install() } } } }
             }.font(T.font(13))
-            HStack { Spacer(); PillButton(title: "Cancel") { model.credentialsSheet = false; model.password = "" }; PillButton(title: model.stage2 == nil ? "Install" : "Finalize", primary: true) { Task { await model.install() } }.disabled(model.username.isEmpty || model.password.isEmpty) }
+            HStack { Spacer(); PillButton(title: "Cancel") { model.credentialsSheet = false; model.password = "" }; PillButton(title: model.stage2 == nil ? "Install" : "Finalize", primary: true) { Task { await model.install() } }.disabled(model.username.isEmpty || model.password.isEmpty || model.busy) }
         }.padding(.horizontal, 32).padding(.top, 28).padding(.bottom, 22).frame(width: 440).background(.white, in: AttachedSheet()).shadow(color: .black.opacity(0.1), radius: 10, y: 4).accessibilityAddTraits(.isModal)
     }
 }
 struct DesktopPreview: View {
-    let name: String
+    let kind: SoftwareKind
     var body: some View {
         GeometryReader { g in
             ZStack(alignment: .bottom) {
                 Color(red: 232/255, green: 232/255, blue: 237/255)
-                if name.lowercased().contains("sway") {
+                if kind == .desktopSway {
                     HStack(spacing: 4) { Color.white.overlay(Rectangle().stroke(T.accent, lineWidth: 1.5)); VStack(spacing: 4) { T.muted; T.muted } }.padding(.top, 12).padding(.horizontal, 6).padding(.bottom, 6).background(T.ink)
-                } else if name.lowercased().contains("gnome") {
+                } else if kind == .desktopGNOME {
                     T.ink.frame(height: 9).frame(maxHeight: .infinity, alignment: .top)
                     RoundedRectangle(cornerRadius: 6).fill(.white).frame(width: 90, height: 52).position(x: g.size.width/2, y: 48)
                 } else {
