@@ -17,7 +17,7 @@ enum InstallPreflight {
     static func validateTimeMachineSnapshots(commands: CommandRunning) throws {
         let snapshots = try timeMachineLocalSnapshots(commands: commands)
         try require(snapshots.isEmpty,
-            "Time Machine local snapshots (\(snapshots.count)) may prevent shrinking macOS. Delete local snapshots in Terminal (tmutil deletelocalsnapshots) or wait for backups to finish, then try again.")
+            "Time Machine local snapshots (\(snapshots.count)) may prevent shrinking macOS. Delete local snapshots in Terminal (sudo tmutil deletelocalsnapshots /) or wait for backups to finish, then try again.")
     }
 
     static func validateFileVaultConversion(container: [String: Any], commands: CommandRunning) throws {
@@ -36,6 +36,21 @@ enum InstallPreflight {
         }
     }
 
+    static func validateISCPrebootFreeSpace(requiredBytes: Int64 = 64 * 1024 * 1024, path: String = "/System/Volumes/iSCPreboot") throws {
+        guard fm.fileExists(atPath: path) else { return }
+        if let attrs = try? fm.attributesOfFileSystem(forPath: path) {
+            let free = int(attrs[.systemFreeSize])
+            try require(free >= requiredBytes,
+                "iSCPreboot has only \(sizeText(free)) free, but at least \(sizeText(requiredBytes)) is needed to register the startup boot object.")
+        }
+    }
+
+    static func validateEFIPayloadSize(efiPartitionBytes: Int64, payloadBytes: Int64) throws {
+        // Reserve 16 MiB for FAT32 structures and filesystem metadata overhead.
+        let headroom: Int64 = 16 * 1024 * 1024
+        try require(payloadBytes + headroom <= efiPartitionBytes,
+            "EFI partition (\(sizeText(efiPartitionBytes))) is too small for the staged boot files and firmware (\(sizeText(payloadBytes))).")
+    }
     static func validateTemporaryFreeSpace(requiredBytes: Int64, temporaryDirectory: URL = fm.temporaryDirectory) throws {
         let free = try fm.attributesOfFileSystem(forPath: temporaryDirectory.path)
         try require(int(free[.systemFreeSize]) >= requiredBytes,
@@ -93,6 +108,11 @@ enum InstallPreflight {
         for partition in template.layout {
             let plannedSize = try partition.bytes + (partition.expand == true ? expansion : 0)
             try require(plannedSize > 0, "Invalid planned partition size for \(partition.name)")
+            if let volumeID = partition.volume_id {
+                let hex = volumeID.hasPrefix("0x") || volumeID.hasPrefix("0X") ? String(volumeID.dropFirst(2)) : volumeID
+                try require(!hex.isEmpty && hex.count <= 8 && UInt32(hex, radix: 16) != nil,
+                    "Invalid FAT volume identifier for \(partition.name): \(volumeID)")
+            }
             if let image = partition.image {
                 guard let archive else { throw InstallerError("Release image has no package") }
                 let entry = try archive.entry(image)

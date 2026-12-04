@@ -119,11 +119,17 @@ final class DiskManager {
         list = [:]; disks = [:]; containers = [:]
         let raw = try get(["list", "-plist"])
         for disk in array(raw["AllDisksAndPartitions"]) { list[string(disk["DeviceIdentifier"])] = disk }
-        for name in raw["WholeDisks"] as? [String] ?? [] { disks[name] = try get(["info", "-plist", name]) }
+        for name in raw["WholeDisks"] as? [String] ?? [] {
+            // Tolerate unrelated external drives or DMGs detaching mid-operation.
+            if let info = try? get(["info", "-plist", name]) {
+                disks[name] = info
+            }
+        }
         for var container in array(try get(["apfs", "list", "-plist"])["Containers"]) {
             let reference = string(container["ContainerReference"])
-            let groups = try get(["apfs", "listVolumeGroups", reference, "-plist"])
-            container["VolumeGroups"] = array(groups["Containers"]).first?["VolumeGroups"]
+            if let groups = try? get(["apfs", "listVolumeGroups", reference, "-plist"]) {
+                container["VolumeGroups"] = array(groups["Containers"]).first?["VolumeGroups"]
+            }
             containers[string(container["DesignatedPhysicalStore"])] = container
         }
     }
@@ -157,8 +163,15 @@ final class DiskManager {
         return result
     }
     func mount(_ name: String) throws -> URL {
+        if let existing = try? get(["info", "-plist", name]) {
+            let path = string(existing["MountPoint"])
+            if !path.isEmpty { return URL(fileURLWithPath: path) }
+        }
         _ = try action(["mount", name]); let info = try get(["info", "-plist", name]); let path = string(info["MountPoint"])
         try require(!path.isEmpty, "No mount point for \(name)"); return URL(fileURLWithPath: path)
+    }
+    func unmountForce(_ name: String) {
+        _ = try? action(["unmount", "force", name])
     }
     func mountReadOnly(_ name: String) throws -> URL {
         _ = try action(["mount", "readOnly", name]); let info = try get(["info", "-plist", name]); let path = string(info["MountPoint"])
@@ -197,9 +210,10 @@ final class DiskManager {
         }
         let created: DiskPartition
         do {
-            try require(spacer.size == gapBytes && spacer.offset >= gap.offset && spacer.offset + spacer.size <= gap.offset + gap.size, "The temporary space reservation has an unexpected size or location")
+            let alignmentTolerance: Int64 = 16 * 1024 * 1024
+            try require(abs(spacer.size - gapBytes) <= alignmentTolerance && spacer.offset >= gap.offset && spacer.offset + spacer.size <= gap.offset + gap.size, "The temporary space reservation has an unexpected size or location")
             created = try addPartition(after: spacer.name, type: type, label: label, size: size, disk: disk)
-            try require(created.offset == spacer.offset + spacer.size && created.size == size && created.offset + created.size <= gap.offset + gap.size, "The new partition has an unexpected size or location")
+            try require(abs(created.offset - (spacer.offset + spacer.size)) <= alignmentTolerance && created.size >= size && created.size <= size + alignmentTolerance && created.offset + created.size <= gap.offset + gap.size, "The new partition has an unexpected size or location")
         } catch {
             let creationError = error
             do { try releaseSpacer() }
@@ -266,7 +280,18 @@ final class DiskManager {
                 recoveryMount = try mounted(string(recovery["DeviceIdentifier"])) ?? (current ? URL(fileURLWithPath: "/System/Volumes/Recovery") : nil)
                 dataMount = try mounted(dataName) ?? (current ? URL(fileURLWithPath: "/System/Volumes/Data") : nil)
             } else {
-                systemMount = try mount(mountName); prebootMount = try mount(string(preboot["DeviceIdentifier"])); recoveryMount = try mount(string(recovery["DeviceIdentifier"]))
+                // Check existing mount points first and tolerate secondary locked
+                // FileVault volumes that cannot be mounted without their password.
+                let isTargetBoot = system.bootUUID == vgid || system.bootVGID == vgid
+                if isTargetBoot {
+                    systemMount = try mount(mountName)
+                    prebootMount = try mount(string(preboot["DeviceIdentifier"]))
+                    recoveryMount = try mount(string(recovery["DeviceIdentifier"]))
+                } else {
+                    systemMount = try? mount(mountName)
+                    prebootMount = try? mount(string(preboot["DeviceIdentifier"]))
+                    recoveryMount = try? mount(string(recovery["DeviceIdentifier"]))
+                }
                 dataMount = try? mount(dataName)
             }
             var version = ""

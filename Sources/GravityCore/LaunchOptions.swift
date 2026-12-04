@@ -70,7 +70,9 @@ public struct LaunchOptions: Sendable {
             "--tui", "--api", "--inspect", "--version", "--help", "-h",
             "--fwextract", "--handoff-bundle", "--deploy-app", "--render-preview", "--check-window-close"
         ]
-        let recoveryGUI = configuration.stage2URL != nil && !arguments.contains(where: clientModes.contains)
+        let isCLIClient = arguments.contains(where: clientModes.contains)
+        let recoveryGUI = configuration.stage2URL != nil && !isCLIClient
+        let guiLaunch = !isCLIClient
         if let bundle, let distribution = try InstallerDistribution.read(from: bundle) {
             if let url = distribution.catalogURL { configuration.catalogURL = url }
             if let url = distribution.repositoryURL { configuration.repositoryURL = url }
@@ -152,7 +154,20 @@ public struct LaunchOptions: Sendable {
                 latestURL = try Self.parseWebEndpointURL(try value(), option: "--latest-url")
             case "--force-deploy": forceDeployment = true
             case "--help", "-h": help = true
-            default: if !recoveryGUI { throw InstallerError("Unknown option: \(arguments[i])") }
+            default:
+                let arg = arguments[i]
+                if guiLaunch && arg.hasPrefix("-psn_") {
+                    // macOS LaunchServices process serial number argument.
+                    break
+                } else if guiLaunch && (arg.hasPrefix("-NS") || arg.hasPrefix("-Apple")) {
+                    // macOS AppKit / LaunchServices defaults argument (typically followed by a value).
+                    if i + 1 < arguments.count && !arguments[i + 1].hasPrefix("-") {
+                        i += 1
+                    }
+                    break
+                } else if !recoveryGUI {
+                    throw InstallerError("Unknown option: \(arg)")
+                }
             }
             i += 1
         }

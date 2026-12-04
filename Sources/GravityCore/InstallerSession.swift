@@ -165,9 +165,11 @@ private final class PrivilegedProcess: @unchecked Sendable {
     var isAlive: Bool { process.isRunning }
 
     private static let mutatingSteps: Set<InstallStep> = [
-        .resize, .createStub, .volumes, .partition, .systemImage, .systemFiles,
-        .extras, .bootObject, .reducedSecurity, .defaultBoot, .externalPreboot,
-        .securityPolicy, .registerBoot, .finish, .uninstall, .repair
+        .resize, .createStub, .volumes, .stage2App, .systemVolume, .dataVolume,
+        .preboot, .bootability, .restoreFirmware, .administrators, .recoveryVolume,
+        .compressRecovery, .partition, .format, .systemImage, .systemFiles,
+        .extras, .bootObject, .installerData, .reducedSecurity, .defaultBoot,
+        .externalPreboot, .securityPolicy, .registerBoot, .finish, .uninstall, .repair
     ]
 
     init(configuration: EngineConfiguration, credentials: Credentials, events: @escaping EventSink) throws {
@@ -279,8 +281,11 @@ private final class PrivilegedProcess: @unchecked Sendable {
                         diagnostic.append(chunk)
                         if diagnostic.count > 8192 { diagnostic = Data(diagnostic.suffix(8192)) }
                         let text = String(decoding: diagnostic, as: UTF8.self)
-                        if text.contains("Sorry, try again") || text.contains("not in the sudoers") || text.contains("not allowed to execute") {
-                            throw InstallerError("macOS could not authorize this administrator login. Check your password and try again.")
+                        if text.contains("not in the sudoers") || text.contains("not allowed to execute") {
+                            throw InstallerError("Your macOS account (\(NSUserName())) does not have administrator (sudo) privileges.")
+                        }
+                        if text.contains("Sorry, try again") {
+                            throw InstallerError("Incorrect macOS administrator password for \(NSUserName()). Check your password and try again.")
                         }
                     }
                 }

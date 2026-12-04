@@ -18,7 +18,7 @@ import Testing
     try write(Data("synthetic-hmca-record".utf8), to: factory.appending("HmCA-fixture"))
 
     let first = try FirmwarePackage(initial)
-    let source = try #require(ALSCalibration.collect(alsTree: tree, raw: raw, into: first, factory: factory))
+    let source = try #require(try ALSCalibration.collect(alsTree: tree, raw: raw, into: first, factory: factory))
     try first.close()
     #expect(source.name == "als")
     #expect(fm.fileExists(atPath: raw.appending("als/factory/HmCA-fixture").path))

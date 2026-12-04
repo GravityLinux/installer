@@ -28,7 +28,13 @@ private final class ReadOnlyInspectionCommands: CommandRunning, @unchecked Senda
             value = ["ProductVersion": systemFirmware]
         } else if executable.hasSuffix("nvram") { value = ["boot-volume": "a:b:" + group] }
         else if executable.hasSuffix("scutil") { return Data("kCGSSessionUserNameKey : testadmin\n".utf8) }
-        else if executable.hasSuffix("diskutil") {
+        else if executable.hasSuffix("tmutil") {
+            #expect(arguments == ["listlocalsnapshots", "/"])
+            return Data("Snapshots for disk /:\n".utf8)
+        } else if executable.hasSuffix("fdesetup") {
+            #expect(arguments == ["status"])
+            return Data("FileVault is On.\n".utf8)
+        } else if executable.hasSuffix("diskutil") {
             let system: [String: Any] = ["DeviceIdentifier": "disk3s1", "Name": "Macintosh HD", "Roles": ["System"]]
             let data: [String: Any] = ["DeviceIdentifier": "disk3s2", "Name": "Data", "Roles": ["Data"]]
             let preboot: [String: Any] = ["DeviceIdentifier": "disk3s3", "APFSVolumeUUID": UUID().uuidString, "Roles": ["Preboot"]]

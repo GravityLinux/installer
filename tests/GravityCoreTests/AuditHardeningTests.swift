@@ -748,3 +748,58 @@ private final class RedirectToHTTPProtocol: URLProtocol, @unchecked Sendable {
     let built = try BootObject.build(stage1, variables: vars)
     #expect(try BootObject.variables(built) == vars)
 }
+
+@Test func p0LaunchOptionsIgnoresMacOSFinderArgsInGUIMode() throws {
+    let parsed = try LaunchOptions(["-psn_0_123456", "-NSDocumentRevisionsDebugMode", "YES", "-AppleLanguages", "(en)"])
+    #expect(!parsed.api && !parsed.terminal)
+    #expect(throws: (any Error).self) {
+        _ = try LaunchOptions(["--not-a-real-flag"])
+    }
+}
+
+@Test func p0PreflightValidatesEFIPayloadSizeAndVolumeID() throws {
+    try InstallPreflight.validateEFIPayloadSize(efiPartitionBytes: 524_288_000, payloadBytes: 100_000_000)
+    #expect(throws: (any Error).self) {
+        try InstallPreflight.validateEFIPayloadSize(efiPartitionBytes: 64 * 1024 * 1024, payloadBytes: 60 * 1024 * 1024)
+    }
+    let badTemplate = SoftwareTemplate(
+        name: "Test",
+        mode: .linux,
+        bootObject: "m1n1.bin",
+        partitions: [
+            PartitionTemplate(name: "EFI", type: "EFI", size: "500MB", format: "fat", volumeID: "not-hex!")
+        ],
+        defaultOSName: "Gravity",
+        nextObject: "m1n1/boot.bin"
+    )
+    #expect(throws: (any Error).self) {
+        try InstallPreflight.validateTemplatePreflight(template: badTemplate, selectionBytes: 10_000_000_000, stubBytes: 2_500_000_000, archive: nil)
+    }
+}
+
+@Test func p0AuthenticatedSurfacesSanitizedDiagnosticsWithoutLeakingPassword() throws {
+    let temp = try TemporaryDirectory()
+    let script = temp.url.appending("auth-diag.sh")
+    let body = """
+    #!/bin/sh
+    printf 'Checking user permissions:\\n'
+    printf 'Enter username: '
+    read -r user
+    [ "$user" = 'admin' ] || exit 11
+    printf 'Password: '
+    stty -echo
+    read -r pw
+    stty echo
+    printf '\\nLocalPolicy error: AMFI trustcache denied\\n'
+    exit 42
+    """
+    try write(Data(body.utf8), to: script)
+    try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+    do {
+        try SystemCommands().authenticated(script.path, [], credentials: Credentials(username: "admin", password: "SuperSecretPassword123"))
+        Issue.record("Expected authentication failure")
+    } catch let error as InstallerError {
+        #expect(error.localizedDescription.contains("AMFI trustcache denied"))
+        #expect(!error.localizedDescription.contains("SuperSecretPassword123"))
+    }
+}

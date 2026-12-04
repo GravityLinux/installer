@@ -19,7 +19,20 @@ final class MountedRecovery {
     }
     func detach() throws {
         if !detached {
-            _ = try commands.run("/usr/bin/hdiutil", ["detach", url.path], input: nil)
+            var lastError: Error?
+            for attempt in 0..<3 {
+                do {
+                    _ = try commands.run("/usr/bin/hdiutil", ["detach", url.path], input: nil)
+                    lastError = nil
+                    break
+                } catch {
+                    lastError = error
+                    if attempt < 2 { Thread.sleep(forTimeInterval: 0.5) }
+                }
+            }
+            if lastError != nil {
+                _ = try commands.run("/usr/bin/hdiutil", ["detach", "-force", url.path], input: nil)
+            }
             TemporaryDirectoryRegistry.unregisterMount(url.path)
             detached = true
         }
@@ -27,7 +40,9 @@ final class MountedRecovery {
     private var detached = false
     deinit {
         if !detached {
-            _ = try? commands.run("/usr/bin/hdiutil", ["detach", url.path], input: nil)
+            if (try? commands.run("/usr/bin/hdiutil", ["detach", url.path], input: nil)) == nil {
+                _ = try? commands.run("/usr/bin/hdiutil", ["detach", "-force", url.path], input: nil)
+            }
             TemporaryDirectoryRegistry.unregisterMount(url.path)
         }
     }

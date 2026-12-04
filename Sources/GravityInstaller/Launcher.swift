@@ -1,11 +1,24 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import Foundation
+import AppKit
 import SwiftUI
 import GravityCore
 
 @main struct Launcher {
     private static var applicationLock: InstallerApplicationLock?
     static var initialLaunchOptions: LaunchOptions?
+
+    private static func presentStartupAlert(_ message: String) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        app.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = "Gravity Installer couldn’t start"
+        alert.informativeText = message
+        alert.addButton(withTitle: "Quit")
+        alert.runModal()
+    }
 
     static func main() {
         ProcessSignalSupport.ignoreBrokenPipe()
@@ -50,6 +63,9 @@ import GravityCore
             }
         } catch {
             FileHandle.standardError.write(Data(("\(error.localizedDescription)\n\n\(TerminalClient.usage)\n").utf8))
+            if isatty(STDERR_FILENO) == 0 && isatty(STDIN_FILENO) == 0 {
+                presentStartupAlert(error.localizedDescription)
+            }
             exit(2)
         }
     }

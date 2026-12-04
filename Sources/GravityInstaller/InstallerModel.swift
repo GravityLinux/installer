@@ -4,6 +4,7 @@ import AppKit
 import GravityCore
 
 enum Screen: Int { case checking = -1, welcome, storage, software, review, installing, restart, finalize, complete, existing, failure, removed, unsupported }
+enum FailureOperation: Sendable { case inspect, install, repair, upgrade, uninstall, stage2 }
 
 @MainActor final class InstallerModel: ObservableObject {
     @Published var screen: Screen = .checking
@@ -16,6 +17,7 @@ enum Screen: Int { case checking = -1, welcome, storage, software, review, insta
     @Published var softwareLoadError: String?
     @Published var supportIssue: BoardSupportError?
     @Published var failureTitle = "Couldn’t check this Mac"
+    @Published var failureOperation: FailureOperation = .inspect
     @Published var changesMayHaveStarted = false
     @Published var safety = false
     @Published var developerSheet = false
@@ -143,7 +145,7 @@ enum Screen: Int { case checking = -1, welcome, storage, software, review, insta
         }
         busy = true; screen = .checking; error = nil; softwareLoadError = nil; supportIssue = nil
         inspection = nil; stage2 = nil; plan = nil; maintenance = nil
-        failureTitle = "Couldn’t check this Mac"; changesMayHaveStarted = false
+        failureTitle = "Couldn’t check this Mac"; failureOperation = .inspect; changesMayHaveStarted = false
         defer { busy = false }
         do {
             _ = try await engine.checkBoardSupport()
@@ -190,7 +192,6 @@ enum Screen: Int { case checking = -1, welcome, storage, software, review, insta
             clampSize()
         } catch {
             softwareLoadError = error.localizedDescription
-            self.error = error.localizedDescription
         }
     }
 
@@ -222,7 +223,20 @@ enum Screen: Int { case checking = -1, welcome, storage, software, review, insta
         let auth = Credentials(username: username, password: password)
         password = ""; credentialsSheet = false; screen = .installing; busy = true; details = []; lastStep = nil; lastOperationTitle = nil; lastOperationDetail = nil
         changesMayHaveStarted = false
-        failureTitle = stage2 != nil ? "Couldn’t finish installation" : maintenance != nil ? "Maintenance stopped" : "Installation stopped"
+        if stage2 != nil {
+            failureTitle = "Couldn’t finish installation"
+            failureOperation = .stage2
+        } else if let op = maintenance?.operation {
+            failureTitle = "\(op.actionTitle) stopped"
+            switch op {
+            case .repair: failureOperation = .repair
+            case .upgrade: failureOperation = .upgrade
+            case .uninstall: failureOperation = .uninstall
+            }
+        } else {
+            failureTitle = "Installation stopped"
+            failureOperation = .install
+        }
         progress = InstallEvent(.inspecting, help: "Authorizing this operation with the administrator login you provided.", title: "Authorizing installation")
         defer { busy = false }
         do {

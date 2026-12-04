@@ -406,7 +406,7 @@ extension SystemCommands {
         try require(pid > 0 && fd >= 0, "Could not create an authentication terminal")
         _ = fcntl(fd, F_SETNOSIGPIPE, 1)
         defer { close(fd) }
-        var pending = "", answers = 0, passwords = 0
+        var pending = "", transcript = "", answers = 0, passwords = 0
         var passwordSent = false
         var reaped = false
         var lastActivity = Date()
@@ -417,7 +417,16 @@ extension SystemCommands {
                 if readable > 0 {
                     guard let data = try posixRead(fd, maxBytes: 4096) else { continue }
                     if data.isEmpty { break }
-                    pending += String(decoding: data, as: UTF8.self).lowercased()
+                    let chunk = String(decoding: data, as: UTF8.self)
+                    let lowered = chunk.lowercased()
+                    pending += lowered
+                    transcript += chunk
+                    if transcript.count > 16384 { transcript = String(transcript.suffix(16384)) }
+                    // Reset passwordSent if a fresh password prompt arrives even if
+                    // ECHO briefly toggled back on and off between polls.
+                    if lowered.contains("password:") || lowered.contains("passphrase:") {
+                        passwordSent = false
+                    }
                     lastActivity = Date()
                 }
                 try require(Date().timeIntervalSince(lastActivity) < 120, "Apple authentication timed out")
@@ -432,7 +441,9 @@ extension SystemCommands {
                 } else if echo == 1 {
                     if prompt.range(of: #"(\([yn]/[yn]\)|\[[yn]/[yn]\]|\byes/no\b|\b(?:type|enter) ['\"]?y['\"]? (?:to\b|or ['\"]?n['\"]?\s*\)))"#, options: .regularExpression) != nil {
                         response = "y"
-                    } else if prompt.range(of: #"(user ?name|user)[^\r\n]*[:?]\s*$"#, options: .regularExpression) != nil { response = credentials.username }
+                    } else if prompt.range(of: #"^\s*(?:enter\s+)?(?:(?:macos|admin(?:istrator)?)\s+)?(?:user ?name|user)\s*(?:\([^)]*\))?\s*[:?]\s*$"#, options: .regularExpression) != nil {
+                        response = credentials.username
+                    }
                 }
                 if let response {
                     answers += 1; try require(answers <= 12, "Apple authentication failed; check your macOS administrator login")
@@ -442,7 +453,17 @@ extension SystemCommands {
             }
             let result = gravity_wait_pty(pid)
             reaped = true
-            try require(result == 0, "\(URL(fileURLWithPath: executable).lastPathComponent) authentication or boot registration failed (\(result))")
+            if result != 0 {
+                let sanitizedLines = transcript
+                    .replacingOccurrences(of: "\r", with: "\n")
+                    .components(separatedBy: .newlines)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty && (credentials.password.isEmpty || !$0.contains(credentials.password)) }
+                let summary = sanitizedLines.suffix(4).joined(separator: " | ")
+                let tool = URL(fileURLWithPath: executable).lastPathComponent
+                let detail = summary.isEmpty ? "" : ": \(summary)"
+                throw InstallerError("\(tool) authentication or boot registration failed (\(result))\(detail)")
+            }
         } catch {
             if !reaped { kill(pid, SIGTERM); _ = gravity_wait_pty(pid) }
             throw error

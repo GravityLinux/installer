@@ -9,6 +9,7 @@ final class StubInstaller {
     let identity: [String: Any], bootcaches: [String: Any], systemVersion: [String: Any]
     let fudDirectory: URL
     let preflightKernel: URL?
+    let cachedALSTree: Any?
     var manifest: [String: Any], installed: InstalledOS?
     var installerData: [(URL, String)] = [], stubInfo: [String: Any] = [:]
     let restorePath: String
@@ -48,6 +49,14 @@ final class StubInstaller {
     init(system: MacSystem, disk: DiskManager, board: BoardProfile, resources: URL, app: URL, events: @escaping EventSink, downloadCache: URL? = nil) throws {
         self.board = board; self.system = system; self.disk = disk; self.resources = resources; self.app = app; self.events = events
         temporary = try TemporaryDirectory(prefix: "gravity-install")
+        // Validate host-local firmware inputs before downloading/decrypting the 2 GB IPSW.
+        try AudioTunings.validate(deviceTree: system.tree)
+        let preflightALSTree = ALSCalibration.queryHostTree(commands: disk.commands)
+        if let preflightALSTree {
+            _ = try ALSCalibration.calibrationData(in: preflightALSTree)
+        }
+        self.cachedALSTree = preflightALSTree
+
         events(InstallEvent(.ipsw)); archive = try ZIPArchive(board.restore.url, cacheDirectory: downloadCache)
         manifest = try plist(archive.data("BuildManifest.plist")); bootcaches = try plist(archive.data("usr/standalone/bootcaches.plist"))
         systemVersion = try plist(archive.data("SystemVersion.plist"))
@@ -185,11 +194,14 @@ final class StubInstaller {
             let info = dict(dict(value)["Info"]), path = string(info["Path"])
             if path.hasPrefix("kernelcache.") && kernel == nil { kernel = restore.appending(path) }
         }
-        let mount = try MountedRecovery(image: recoveryVolume.appending("\(os.vgid)/usr/standalone/firmware/arm64eBaseSystem.dmg"), commands: disk.commands)
+        let recoverySource = fm.fileExists(atPath: recoveryImage.url.path)
+            ? recoveryImage.url
+            : recoveryVolume.appending("\(os.vgid)/usr/standalone/firmware/arm64eBaseSystem.dmg")
+        let mount = try MountedRecovery(image: recoverySource, commands: disk.commands)
         let archive = temporary.url.appending("all_firmware.tar.gz")
         let context = FirmwareCollectionContext(recovery: mount.url, fud: fudDirectory, kernel: kernel, raw: raw.url, deviceTree: system.tree, hardware: system.hardware,
             resources: resources, restore: restore, restoreIdentity: identity, commands: disk.commands)
-        let alsTree = ALSCalibration.queryHostTree(commands: disk.commands)
+        let alsTree = cachedALSTree ?? ALSCalibration.queryHostTree(commands: disk.commands)
         try FirmwarePipeline.collect(board: board, hardware: system.hardware, context: context, destination: root, archive: archive, commands: disk.commands, events: events, alsTree: alsTree)
         try mount.detach(); installerData.append((archive, "all_firmware.tar.gz")); return root
     }

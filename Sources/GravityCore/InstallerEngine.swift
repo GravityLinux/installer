@@ -128,7 +128,7 @@ private final class EngineState: @unchecked Sendable {
                 : "Could not identify the macOS installation used for machine-owner authentication. Start from your primary macOS installation or its paired recovery."
             throw InstallerError(message)
         }
-        try require(!current.administrators.filter { $0 != "_mbsetupuser" }.isEmpty, "No machine-owner administrator records found. Run diskutil apfs updatePreboot on your macOS volume and try again.")
+        try require(!current.administrators.filter { $0 != "_mbsetupuser" }.isEmpty, "No machine-owner administrator records found. Run `diskutil apfs updatePreboot /` in Terminal and try again.")
         if system.bootMode == "macOS" {
             try require(current.administrators.contains(system.loginUser), "The local macOS session must belong to a machine-owner administrator")
         }
@@ -166,15 +166,18 @@ private final class EngineState: @unchecked Sendable {
             let free = int(part.container["CapacityFree"])
             var target = StorageTarget(id: part.id, name: scan.current.label, kind: "resize", totalBytes: part.size, freeBytes: free, maximumBytes: maximum)
             target.existingFreeBytes = existing
+            let minInstallBytes = configuration.developer && scan.board.installationModes.contains(.bootloader) ? scan.board.storage.stubBytes : scan.board.storage.minimumLinuxBytes
             if maximum < scan.board.storage.stubBytes {
                 let requiredFree = scan.board.storage.macOSReserveBytes + workingBufferBytes
                 target.unavailableReason = free < requiredFree
                     ? "macOS has \(sizeText(free)) free. At least \(sizeText(requiredFree)) must remain free to keep macOS running and stage recovery files. Free space in macOS to enable this option."
                     : "APFS cannot currently shrink this volume enough for an installation. Free space or review local snapshots, then check again."
-            } else if scan.system.bootMode == "macOS", existing < scan.board.storage.stubBytes,
-                      let snapshots = try? InstallPreflight.timeMachineLocalSnapshots(commands: commands),
-                      !snapshots.isEmpty {
-                target.unavailableReason = "Time Machine local snapshots (\(snapshots.count)) may prevent shrinking macOS. Delete local snapshots in Terminal (tmutil deletelocalsnapshots) or wait for backups to finish, then check again."
+            } else if scan.system.bootMode == "macOS", existing < minInstallBytes {
+                if (try? InstallPreflight.validateFileVaultConversion(container: part.container, commands: commands)) == nil {
+                    target.unavailableReason = "FileVault encryption or decryption is currently in progress on \(scan.current.label). Wait for conversion to finish before resizing macOS, then check again."
+                } else if let snapshots = try? InstallPreflight.timeMachineLocalSnapshots(commands: commands), !snapshots.isEmpty {
+                    target.unavailableReason = "Time Machine local snapshots (\(snapshots.count)) may prevent shrinking macOS. Delete local snapshots in Terminal (sudo tmutil deletelocalsnapshots /) or wait for backups to finish, then check again."
+                }
             }
             result.append(target)
         }
@@ -235,11 +238,21 @@ private final class EngineState: @unchecked Sendable {
         inspectedBoard = scan.board
         let existing = existingInstallations(in: scan)
         templates = [:]
+        let filteredAdmins = scan.current.administrators.filter { $0 != "_mbsetupuser" }
+        let orderedAdmins = filteredAdmins.isEmpty ? scan.current.administrators : filteredAdmins
+        let defaultAdmin: String
+        if geteuid() != 0 && orderedAdmins.contains(NSUserName()) {
+            defaultAdmin = NSUserName()
+        } else if !scan.system.loginUser.isEmpty && orderedAdmins.contains(scan.system.loginUser) {
+            defaultAdmin = scan.system.loginUser
+        } else {
+            defaultAdmin = orderedAdmins[0]
+        }
         return Inspection(
             model: scan.board.id,
             bootMode: scan.system.bootMode,
-            administrator: scan.system.loginUser.isEmpty ? scan.current.administrators[0] : scan.system.loginUser,
-            administrators: scan.current.administrators,
+            administrator: defaultAdmin,
+            administrators: orderedAdmins,
             targets: try targets(scan, workingBufferBytes: upfrontWorkingBufferBytes(for: scan.board) + InstallPreflight.backgroundWriteMarginBytes),
             software: [],
             existing: existing,
@@ -270,8 +283,13 @@ private final class EngineState: @unchecked Sendable {
             throw InstallerError("Your selection changed; check this Mac again")
         }
         var plan = try makePlan(selection, target: target, software: template.software(id: selection.softwareID, storage: scan.board.storage), expandable: template.expandable, layoutBytes: scan.board.storage.stubBytes + template.minimum)
+        try powerStatus().validate()
+        try InstallPreflight.validateTemporaryFreeSpace(requiredBytes: scan.board.restore.temporaryWorkingSpaceBytes)
         if scan.system.bootMode == "macOS" && target.shrinkBytes(for: plan.selection.bytes) > 0 {
             try InstallPreflight.validateTimeMachineSnapshots(commands: commands)
+            if let part = scan.partitions.first(where: { $0.id == target.id }) {
+                try InstallPreflight.validateFileVaultConversion(container: part.container, commands: commands)
+            }
         }
         plan.fingerprint = scan.fingerprint; plan.policyFingerprint = configuration.policyFingerprint
         plans.removeAll(); plans[plan.id] = (plan, scan.fingerprint); return plan
@@ -336,8 +354,9 @@ private final class EngineState: @unchecked Sendable {
     }
 
     func install(planID: String, credentials: Credentials) throws {
-        guard let (plan, fingerprint) = plans.removeValue(forKey: planID) else { throw InstallerError("This plan expired or was already used; review a new plan") }
+        guard let (plan, fingerprint) = plans[planID] else { throw InstallerError("This plan expired or was already used; review a new plan") }
         if configuration.demo {
+            plans.removeValue(forKey: planID)
             for step in InstallStep.allCases.filter({ ![.complete, .check1TR, .externalPreboot, .securityPolicy, .registerBoot, .finish, .repair, .uninstall].contains($0) }) {
                 events(InstallEvent(step, fraction: 0)); Thread.sleep(forTimeInterval: 0.08); events(InstallEvent(step, fraction: 1))
             }; return
@@ -359,11 +378,11 @@ private final class EngineState: @unchecked Sendable {
             throw InstallerError("Selected space no longer exists")
         }
         try require(plan.selection.bytes <= targetFirst.maximumBytes, "Available space changed; review a smaller installation")
+        try InstallPreflight.validateTemporaryFreeSpace(requiredBytes: first.board.restore.temporaryWorkingSpaceBytes)
         let plannedShrink = targetFirst.shrinkBytes(for: plan.selection.bytes)
         if plannedShrink > 0 {
             try InstallPreflight.validateTimeMachineSnapshots(commands: commands)
             try InstallPreflight.validateFileVaultConversion(container: selectedFirst.container, commands: commands)
-            try InstallPreflight.validateTemporaryFreeSpace(requiredBytes: first.board.restore.temporaryWorkingSpaceBytes)
             let estimatedCache = configuration.downloadCache != nil ? InstallPreflight.estimatedDownloadCacheBufferBytes : 0
             try InstallPreflight.validateMacOSWorkingHeadroom(
                 macOSFreeBytes: targetFirst.freeBytes,
@@ -387,6 +406,40 @@ private final class EngineState: @unchecked Sendable {
         )
 
         let stub = try StubInstaller(system: first.system, disk: first.disk, board: first.board, resources: configuration.resourceDirectory, app: app, events: events, downloadCache: configuration.downloadCache)
+
+        // Pre-download extras before mutating the disk and verify total EFI payload fits.
+        var stagedExtras: [(URL, String)] = []
+        var totalExtrasBytes: Int64 = 0
+        if let extras = template.extras, !extras.isEmpty, template.mode != .bootloader {
+            let stagingDir = stub.temporary.url.appending("extras")
+            try mkdir(stagingDir)
+            for value in extras {
+                events(InstallEvent(.extras, detail: URL(string: value)?.lastPathComponent))
+                guard let url = URL(string: value), url.scheme == "https" else { throw InstallerError("Extras require HTTPS") }
+                let source = try HTTPRangeSource(url); let output = stagingDir.appending(url.lastPathComponent)
+                fm.createFile(atPath: output.path, contents: nil); let handle = try FileHandle(forWritingTo: output); defer { try? handle.close() }
+                var offset: Int64 = 0
+                while offset < source.size {
+                    let chunk = try source.read(offset: offset, count: Int(min(1_048_576, source.size - offset)))
+                    try handle.write(contentsOf: chunk); offset += Int64(chunk.count)
+                    events(InstallEvent(.extras, fraction: Double(offset) / Double(source.size)))
+                }
+                stagedExtras.append((output, url.lastPathComponent))
+                totalExtrasBytes += source.size
+            }
+        }
+        if let efiTemplate = template.layout.first(where: { $0.type.uppercased() == "EFI" }) {
+            var estimatedEFIBytes = totalExtrasBytes
+            if let source = efiTemplate.source, let archive {
+                let prefix = source.hasSuffix("/") ? source : source + "/"
+                for entry in archive.entries where entry.name.hasPrefix(prefix) {
+                    estimatedEFIBytes += entry.size
+                }
+            }
+            if efiTemplate.copy_firmware == true { estimatedEFIBytes += 32 * 1024 * 1024 }
+            if efiTemplate.copy_installer_data == true { estimatedEFIBytes += 32 * 1024 * 1024 }
+            try InstallPreflight.validateEFIPayloadSize(efiPartitionBytes: try efiTemplate.bytes, payloadBytes: estimatedEFIBytes)
+        }
         let fresh = try scan(); try require(fresh.fingerprint == fingerprint, "Disk layout changed during downloads; review a new plan")
         let pendingCache = try InstallPreflight.pendingRemotePackageCacheBytes(
             template: template,
@@ -413,7 +466,9 @@ private final class EngineState: @unchecked Sendable {
         }
 
         var didBeginMutation = false
+        var effectiveSelectionBytes = plan.selection.bytes
         do {
+            plans.removeValue(forKey: planID)
             var after = selected.name
             if let macOSBytes = target.resizedMacOSBytes(for: plan.selection.bytes) {
                 didBeginMutation = true
@@ -423,7 +478,11 @@ private final class EngineState: @unchecked Sendable {
                 }
                 try fresh.disk.refresh()
                 guard let free = try fresh.disk.partitions(fresh.name).first(where: { $0.free && $0.name == selected.name }) else { throw InstallerError("Resize completed but no adjacent free space was found; check the disk before continuing") }
-                try require(free.size >= plan.selection.bytes, "The freed space is smaller than the reviewed installation")
+                let alignmentTolerance: Int64 = 16 * 1024 * 1024
+                try require(free.size + alignmentTolerance >= plan.selection.bytes, "The freed space is smaller than the reviewed installation")
+                if free.size < plan.selection.bytes {
+                    effectiveSelectionBytes = alignDown(free.size)
+                }
                 after = free.name
             } else if target.isResizable {
                 try require(fresh.partitions.contains { $0.free && $0.name == selected.name && $0.size >= plan.selection.bytes }, "Adjacent unallocated space changed; review the installation again")
@@ -431,9 +490,20 @@ private final class EngineState: @unchecked Sendable {
 
             didBeginMutation = true
             events(InstallEvent(.createStub))
-            let startup = try fresh.disk.addPartition(after: after, type: "apfs", label: plan.selection.name, size: fresh.board.storage.stubBytes, disk: fresh.name, leavingFreeBefore: target.unusedBytes(for: plan.selection.bytes))
+            let startup = try fresh.disk.addPartition(after: after, type: "apfs", label: plan.selection.name, size: fresh.board.storage.stubBytes, disk: fresh.name, leavingFreeBefore: target.unusedBytes(for: effectiveSelectionBytes))
             let initialRecord = Stage2Record(version: 1, vgid: "", prebootUUID: "", name: plan.selection.name, macOSPartitionUUID: fresh.current.partition.uuid, partitions: [SavedPartition(startup)], ready: false, complete: false, boardProfileID: fresh.board.id, hardware: fresh.system.hardware, developerMode: configuration.developer)
-            let os = try stub.install(into: startup, authenticatingWith: fresh.current, initialRecord: initialRecord)
+            let os: InstalledOS
+            do {
+                os = try stub.install(into: startup, authenticatingWith: fresh.current, initialRecord: initialRecord)
+            } catch {
+                // Best-effort cleanup of an orphaned stub APFS partition if stub.install failed before stage2.json was written.
+                if let resources = stub.installed?.resources, !fm.fileExists(atPath: resources.appending("stage2.json").path) {
+                    _ = try? fresh.disk.action(["apfs", "deleteContainer", startup.name])
+                } else if stub.installed == nil {
+                    _ = try? fresh.disk.action(["apfs", "deleteContainer", startup.name])
+                }
+                throw error
+            }
             guard let systemVolume = os.system, let resources = os.resources else {
                 throw InstallerError("Startup system volume is not mounted")
             }
@@ -442,7 +512,7 @@ private final class EngineState: @unchecked Sendable {
             let stage2 = resources.appending("stage2.json")
             try write(JSONEncoder().encode(record), to: stage2)
             var parts: [DiskPartition] = [], previous = startup.name
-            let expansion = template.expandable ? plan.selection.bytes - fresh.board.storage.stubBytes - (try template.minimum) : 0
+            let expansion = template.expandable ? max(0, effectiveSelectionBytes - fresh.board.storage.stubBytes - (try template.minimum)) : 0
             for partition in template.layout {
                 events(InstallEvent(.partition, detail: partition.name))
                 let size = try partition.bytes + (partition.expand == true ? expansion : 0)
@@ -451,7 +521,8 @@ private final class EngineState: @unchecked Sendable {
                 try write(JSONEncoder().encode(record), to: stage2)
                 if partition.format == "fat" {
                     events(InstallEvent(.format))
-                    let invalid = CharacterSet(charactersIn: "*?/\\|,;:+=<>[]\"")
+                    fresh.disk.unmountForce(part.name)
+                    let invalid = CharacterSet(charactersIn: "*?/\\|,;:+=<>[]\".")
                     let label = (partition.name + " - " + plan.selection.name).components(separatedBy: invalid).joined().folding(options: .diacriticInsensitive, locale: Locale(identifier: "en_US_POSIX")).filter { $0.isASCII }
                     var args = ["-F", "32", "-v", String(label.prefix(11))]
                     if let id = partition.volume_id { args += ["-I", id] }; args.append("/dev/r" + part.name)
@@ -473,6 +544,7 @@ private final class EngineState: @unchecked Sendable {
                     let help = configuration.bypassImageChecks ? "Writing the selected Linux image. Image checksum verification was disabled in Developer Options." : nil
                     events(InstallEvent(.systemImage, detail: partition.name, help: help)); let entry = try archive.entry(image)
                     try require(entry.size <= part.size && entry.size % 4096 == 0, "Linux image exceeds its partition or is not aligned to 4 KiB")
+                    fresh.disk.unmountForce(part.name)
                     let writer = try AlignedDeviceWriter(path: "/dev/r" + part.name, label: partition.name)
                     try archive.stream(entry, progress: { self.events(InstallEvent(.systemImage, fraction: $0, detail: partition.name, help: help)) }) { try writer.write($0) }
                     try writer.finish()
@@ -484,20 +556,12 @@ private final class EngineState: @unchecked Sendable {
                 if partition.copy_installer_data == true { let dest = try fresh.disk.mount(part.name).appending("gravity"); try mkdir(dest); idata.append(dest) }
             }
             let efi = parts.first { $0.type == "EFI" }
-            if let extras = template.extras, !extras.isEmpty, template.mode != .bootloader {
+            if !stagedExtras.isEmpty, template.mode != .bootloader {
                 guard let efi else { throw InstallerError("Additional files require an EFI partition") }
                 let dest = try fresh.disk.mount(efi.name).appending("gravity/extras"); try mkdir(dest)
-                for value in extras {
-                    events(InstallEvent(.extras, detail: URL(string: value)?.lastPathComponent))
-                    guard let url = URL(string: value), url.scheme == "https" else { throw InstallerError("Extras require HTTPS") }
-                    let source = try HTTPRangeSource(url); let output = dest.appending(url.lastPathComponent)
-                    fm.createFile(atPath: output.path, contents: nil); let handle = try FileHandle(forWritingTo: output); defer { try? handle.close() }
-                    var offset: Int64 = 0
-                    while offset < source.size {
-                        let chunk = try source.read(offset: offset, count: Int(min(1_048_576, source.size - offset)))
-                        try handle.write(contentsOf: chunk); offset += Int64(chunk.count)
-                        events(InstallEvent(.extras, fraction: Double(offset) / Double(source.size)))
-                    }
+                for (stagedURL, filename) in stagedExtras {
+                    events(InstallEvent(.extras, detail: filename))
+                    try copy(stagedURL, dest.appending(filename))
                 }
             }
             events(InstallEvent(.bootObject)); var variables: [String] = []
@@ -514,7 +578,7 @@ private final class EngineState: @unchecked Sendable {
             }
             record = finishedRecord; try write(JSONEncoder().encode(record), to: stage2)
             try prepareBoot(os, credentials: credentials, recovery: false)
-            for dest in idata { if let url = log.url { try copy(url, dest.appending("installer.log")) } }
+            for dest in idata { if let url = log.url { try? copy(url, dest.appending("installer.log")) } }
             events(InstallEvent(.restart, fraction: 1))
         } catch {
             throw InstallerError(describeFailure(error), didBeginMutation: didBeginMutation)
@@ -551,7 +615,13 @@ private final class EngineState: @unchecked Sendable {
         try root(); guard let url = configuration.stage2URL else { throw InstallerError("No stage2 configuration") }
         let lock = try MutationLock(); defer { withExtendedLifetime(lock) {} }
         let power = try PowerAssertion(); defer { withExtendedLifetime(power) {} }
-        try Stage2Context(url, boards: boards, developer: configuration.boardDeveloper).finalize(commands: commands, credentials: credentials, events: events)
+        try powerStatus().validate()
+        do {
+            try Stage2Context(url, boards: boards, developer: configuration.boardDeveloper).finalize(commands: commands, credentials: credentials, events: events)
+        } catch {
+            let mutated = (error as? InstallerError)?.didBeginMutation ?? false
+            throw InstallerError(describeFailure(error), didBeginMutation: mutated)
+        }
     }
 
     func powerOff(restart: Bool) throws {
@@ -659,7 +729,7 @@ private final class EngineState: @unchecked Sendable {
     }
 
     func maintain(planID: String, credentials: Credentials) throws {
-        guard let plan = maintenancePlans.removeValue(forKey: planID) else { throw InstallerError("Review a new maintenance plan") }
+        guard let plan = maintenancePlans[planID] else { throw InstallerError("Review a new maintenance plan") }
         try root()
         let lock = try MutationLock(); defer { withExtendedLifetime(lock) {} }
         let power = try PowerAssertion(); defer { withExtendedLifetime(power) {} }
@@ -671,6 +741,10 @@ private final class EngineState: @unchecked Sendable {
         if plan.operation == .uninstall {
             let parts = try uninstallPartitions(os, resources: os.resources, scan: scan)
             try require(scan.system.bootMode == "macOS", "Uninstall must be run from macOS")
+            if let macPart = scan.partitions.first(where: { $0.uuid == scan.current.partition.uuid }) {
+                try InstallPreflight.validateFileVaultConversion(container: macPart.container, commands: commands)
+            }
+            maintenancePlans.removeValue(forKey: planID)
             events(InstallEvent(.defaultBoot, title: "Restoring macOS as startup disk"))
             _ = try commands.run("/usr/sbin/bless", ["--setBoot", "--device", "/dev/" + scan.current.systemDevice, "--user", credentials.username, "--stdinpass"], input: Data(credentials.password.utf8))
             do {
@@ -735,6 +809,7 @@ private final class EngineState: @unchecked Sendable {
             _ = app
         }
 
+        maintenancePlans.removeValue(forKey: planID)
         do {
             events(InstallEvent(.repair))
             _ = try commands.run("/sbin/mount", ["-u", "-w", systemVolume.path], input: nil)

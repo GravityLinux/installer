@@ -93,6 +93,7 @@ struct Stage2Context {
     func finalize(commands: CommandRunning, credentials: Credentials, events: EventSink) throws {
         events(InstallEvent(.check1TR)); try validate(commands: commands)
         try require(!credentials.username.isEmpty && !credentials.password.isEmpty, "Enter a macOS administrator login")
+        try InstallPreflight.validateISCPrebootFreeSpace()
         events(InstallEvent(.securityPolicy))
         try commands.authenticated("/usr/bin/bputil", ["-nc", "-v", record.vgid], credentials: credentials)
         // Only mark mutation once bputil -nc succeeds; wrong administrator logins
@@ -109,12 +110,14 @@ struct Stage2Context {
             try commands.authenticated("/usr/bin/kmutil", args, credentials: credentials)
             events(InstallEvent(.finish))
             _ = try commands.run("/sbin/mount", ["-u", "-w", system.path], input: nil)
-            let media = system.appending(".IAPhysicalMedia")
-            if fm.fileExists(atPath: media.path) { try copy(media, system.appending("IAPhysicalMedia-disabled.plist")); try fm.removeItem(at: media) }
+            // Restore SystemVersion.plist BEFORE removing .IAPhysicalMedia so a
+            // failure between the two never leaves a stub missing both markers.
             let disabled = system.appending("System/Library/CoreServices/SystemVersion-disabled.plist")
             if fm.fileExists(atPath: disabled.path) {
                 try copy(disabled, system.appending("System/Library/CoreServices/SystemVersion.plist")); try fm.removeItem(at: disabled)
             }
+            let media = system.appending(".IAPhysicalMedia")
+            if fm.fileExists(atPath: media.path) { try copy(media, system.appending("IAPhysicalMedia-disabled.plist")); try fm.removeItem(at: media) }
             var finished = record; finished.complete = true
             try write(JSONEncoder().encode(finished), to: configURL)
             events(InstallEvent(.complete, fraction: 1))
@@ -248,11 +251,11 @@ enum Stage2Launcher {
         echo
         echo "Wrapping up..."
         /sbin/mount -u -w "$system_dir"
-        if [ -e "$system_dir/.IAPhysicalMedia" ]; then
-            /bin/mv "$system_dir/.IAPhysicalMedia" "$system_dir/IAPhysicalMedia-disabled.plist"
-        fi
         if [ -e "$system_dir/System/Library/CoreServices/SystemVersion-disabled.plist" ]; then
             /bin/mv -f "$system_dir/System/Library/CoreServices/SystemVersion-disabled.plist" "$system_dir/System/Library/CoreServices/SystemVersion.plist"
+        fi
+        if [ -e "$system_dir/.IAPhysicalMedia" ]; then
+            /bin/mv "$system_dir/.IAPhysicalMedia" "$system_dir/IAPhysicalMedia-disabled.plist"
         fi
 
         echo

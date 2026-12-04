@@ -130,23 +130,24 @@ private typealias T = InstallerTheme
             }
         case .failure:
             VStack(alignment: .leading, spacing: 20) {
-                heading(model.failureTitle, model.error ?? "An unexpected error occurred.")
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(model.failureTitle).font(T.font(24, .semibold)).tracking(-0.24)
+                    Text(model.error ?? "An unexpected error occurred.").font(T.font(14)).foregroundStyle(T.muted).lineSpacing(4).padding(.vertical, 2).frame(maxWidth: 480, alignment: .leading).textSelection(.enabled)
+                }.fixedSize(horizontal: false, vertical: true)
                 if model.changesMayHaveStarted {
-                    note("How to recover",
-                         detail: "Your macOS files and apps were not touched. Click “Check This Mac Again” below — if an incomplete Gravity Linux installation was created, choose Uninstall to remove its partitions and return the space to macOS, then try again. Full log: /var/log/gravity-installer.log",
-                         icon: "exclamationmark.triangle")
+                    note("How to recover", detail: failureRecoveryDetail, icon: "exclamationmark.triangle")
                 }
-                if !model.details.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("Installation log").font(T.font(12, .medium)).foregroundStyle(T.muted)
-                            Spacer()
-                            Button("Copy Details") {
-                                let text = ([model.failureTitle, model.error ?? ""] + model.details).filter { !$0.isEmpty }.joined(separator: "\n")
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(text, forType: .string)
-                            }.buttonStyle(.plain).font(T.font(12)).foregroundStyle(T.accent)
-                        }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(model.details.isEmpty ? "Error details" : "Installation log").font(T.font(12, .medium)).foregroundStyle(T.muted)
+                        Spacer()
+                        Button("Copy Details") {
+                            let text = ([model.failureTitle, model.error ?? ""] + model.details).filter { !$0.isEmpty }.joined(separator: "\n")
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(text, forType: .string)
+                        }.buttonStyle(.plain).font(T.font(12)).foregroundStyle(T.accent)
+                    }
+                    if !model.details.isEmpty {
                         ScrollView {
                             Text(model.details.joined(separator: "\n"))
                                 .font(T.mono(11))
@@ -362,8 +363,10 @@ private typealias T = InstallerTheme
     private var finalize: some View {
         VStack(alignment: .leading, spacing: 28) {
             Spacer(minLength: 0)
-            if let status = model.stage2, !status.in1TR || !status.paired {
-                heading("Your Mac started up in macOS", "Nothing went wrong, and your installation is saved. Startup options just didn’t open this time. Usually the power button was let go a little early.")
+            if let status = model.stage2, !status.ready {
+                heading("The first installation stage did not finish", "Stage 2 cannot finalize an incomplete installation. Restart into macOS, open Gravity Installer, and uninstall the incomplete installation to reclaim its space before trying again.")
+            } else if let status = model.stage2, !status.in1TR || !status.paired {
+                heading(status.in1TR ? "Started in a different recovery environment" : "Startup options did not open in 1TR", "Nothing went wrong, and your installation is saved. Shut down, wait 20 seconds, and hold the power button until “Loading startup options” appears, then choose \(status.name).")
                 VStack(alignment: .leading, spacing: 18) {
                     note("Wait the full 20 seconds", detail: "Your Mac has to be completely off before you press the button.", icon: "stopwatch")
                     note("Keep holding past the logo", detail: "Let go only when you see “Loading startup options”.", icon: "power")
@@ -408,11 +411,31 @@ private typealias T = InstallerTheme
                 existingAction(.upgrade).disabled(model.busy || model.selectedInstallation?.canUpgrade != true)
                 existingAction(.uninstall).disabled(model.busy || model.selectedInstallation?.canUninstall != true)
             }
-            if model.selectedInstallation?.isIncomplete == true {
-                note("The previous installation did not finish. Uninstall it to reclaim its space, then run the installer again.", icon: "exclamationmark.triangle")
+            if let selected = model.selectedInstallation {
+                if selected.isIncomplete && selected.canUninstall {
+                    note("The previous installation did not finish. Choose Uninstall above to reclaim its space, then run the installer again.", icon: "exclamationmark.triangle")
+                } else if selected.isIncomplete && !selected.canUninstall {
+                    note("Manual cleanup required", detail: "The previous installation did not finish and cannot be removed automatically because its partition layout is not adjacent to macOS or is missing its manifest. Open Disk Utility (View → Show All Devices) to remove the incomplete Gravity Linux partitions and expand Macintosh HD.", icon: "exclamationmark.triangle")
+                } else if !selected.canUninstall {
+                    note("Automatic Uninstall is disabled because this installation’s partitions are not directly adjacent to macOS or were modified outside this installer.", icon: "info.circle")
+                }
             }
             Spacer(minLength: 0)
             Text("Want a fresh start? Uninstall first, then run the installer again.").font(T.font(13)).foregroundStyle(T.muted)
+        }
+    }
+    private var failureRecoveryDetail: String {
+        switch model.failureOperation {
+        case .install:
+            return "Your macOS files and apps were not touched. Click “Check This Mac Again” below — if an incomplete Gravity Linux installation was created, choose Uninstall to remove its partitions and return the space to macOS, then try again. Full log: /var/log/gravity-installer.log"
+        case .repair, .upgrade:
+            return "Your macOS and existing Gravity Linux files were not deleted. Do not choose Uninstall unless you want to erase Gravity Linux. Review the log below, click “Check This Mac Again”, and retry. Full log: /var/log/gravity-installer.log"
+        case .uninstall:
+            return "Some Gravity Linux partitions may already have been removed. Click “Check This Mac Again” to inspect what remains, or use Disk Utility to remove any leftover Gravity Linux partitions and expand Macintosh HD. Full log: /var/log/gravity-installer.log"
+        case .stage2:
+            return "Boot registration did not complete; your macOS installation is unaffected. Click “Check This Mac Again” to retry finalization, or restart into macOS and choose Repair. Full log: /var/log/gravity-installer.log"
+        case .inspect:
+            return "Review the details below and click “Check This Mac Again”. Full log: /var/log/gravity-installer.log"
         }
     }
     private func existingAction(_ operation: MaintenanceOperation) -> some View {
@@ -522,7 +545,7 @@ private typealias T = InstallerTheme
                 HStack(spacing: 12) { Text("Username").frame(width: 84, alignment: .trailing); TextField("", text: $model.username).textFieldStyle(.plain).font(T.font(14)).padding(.horizontal, 10).frame(height: 32).overlay(RoundedRectangle(cornerRadius: 6).stroke(T.border, lineWidth: 1)).disabled(!model.allowsUsernameEditing).accessibilityLabel("Username") }
                 HStack(spacing: 12) { Text("Password").frame(width: 84, alignment: .trailing); SecureField("", text: $model.password).textFieldStyle(.plain).font(T.font(14)).padding(.horizontal, 10).frame(height: 32).overlay(RoundedRectangle(cornerRadius: 6).stroke(T.border, lineWidth: 1)).accessibilityLabel("Password").onSubmit { if !model.password.isEmpty && !model.username.isEmpty && !model.busy { Task { await model.install() } } } }
             }.font(T.font(13))
-            HStack { Spacer(); PillButton(title: "Cancel") { model.credentialsSheet = false; model.password = "" }; PillButton(title: model.stage2 == nil ? "Install" : "Finalize", primary: true) { Task { await model.install() } }.disabled(model.username.isEmpty || model.password.isEmpty || model.busy) }
+            HStack { Spacer(); PillButton(title: "Cancel") { model.credentialsSheet = false; model.password = "" }; PillButton(title: model.stage2 != nil ? "Finalize" : (model.maintenance?.operation.actionTitle ?? "Install"), primary: true) { Task { await model.install() } }.disabled(model.username.isEmpty || model.password.isEmpty || model.busy) }
         }.padding(.horizontal, 32).padding(.top, 28).padding(.bottom, 22).frame(width: 440).background(.white, in: AttachedSheet()).shadow(color: .black.opacity(0.1), radius: 10, y: 4).accessibilityAddTraits(.isModal)
     }
 }
