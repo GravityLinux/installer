@@ -144,8 +144,10 @@ private typealias T = InstallerTheme
             HStack(spacing: 16) {
                 Image(systemName: model.board?.symbol ?? "desktopcomputer").font(.system(size: 28)).frame(width: 28)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(model.board?.productNumber ?? model.inspection?.model ?? "This Mac").font(T.font(15, .medium))
-                    Text(model.board?.notes ?? "").font(T.font(13)).foregroundStyle(T.muted).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+                    Text(model.board?.displayTitle ?? model.inspection?.model ?? "This Mac").font(T.font(15, .medium))
+                    if let notes = model.board?.notes, !notes.isEmpty {
+                        Text(notes).font(T.font(13)).foregroundStyle(T.muted).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Spacer(minLength: 0)
                 Text(model.board?.status ?? "").font(T.mono(12, .medium)).foregroundStyle(T.amber)
@@ -176,7 +178,9 @@ private typealias T = InstallerTheme
                     Text(storageHelp).font(T.font(12)).foregroundStyle(T.muted).lineSpacing(2)
                 }
             }
-            if model.insufficientCapacity {
+            if let reason = model.target?.unavailableReason {
+                note("macOS cannot be shrunk right now", detail: reason, icon: "externaldrive.badge.exclamationmark")
+            } else if model.insufficientCapacity {
                 note("You need more space on this Mac", detail: "Gravity Linux needs at least \(sizeText(model.requiredInstallBytes)). Only \(sizeText(model.target?.maximumBytes ?? 0)) can currently be made available. Free up space in macOS, then check again.", icon: "externaldrive.badge.exclamationmark")
             }
             Spacer(minLength: 0)

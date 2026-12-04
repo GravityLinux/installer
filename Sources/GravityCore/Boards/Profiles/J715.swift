@@ -9,8 +9,8 @@ enum J715 {
         firmwareMachine: "j715",
         firmware: M4Firmware(board: "j715", radio: BroadcomRadioFirmware(module: "kos"), trackpad: true,
             camera: J616cISPData.setfile.forBoard("j715")),
-        presentation: BoardPresentation(symbol: "laptopcomputer", status: "Untested",
-            notes: "Untested on hardware. Uses Kos radio firmware and this Mac’s trackpad firmware.",
+        presentation: BoardPresentation(marketingName: "15-inch MacBook Air with M4", symbol: "laptopcomputer", status: "Untested",
+            notes: "Untested on hardware.",
             powerButtonHelp: "Hold the power button at the top-right of the keyboard until startup options appear.",
             postInstallNote: "Installation and hardware behavior have not been tested on this board."))
 }

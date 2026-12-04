@@ -165,6 +165,10 @@ private final class EngineState: @unchecked Sendable {
                 target.unavailableReason = free < scan.board.storage.macOSReserveBytes
                     ? "macOS has \(sizeText(free)) free. At least \(sizeText(scan.board.storage.macOSReserveBytes)) must remain free after shrinking. Free space in macOS to enable this option."
                     : "APFS cannot currently shrink this volume enough for an installation. Free space or review local snapshots, then check again."
+            } else if scan.system.bootMode == "macOS", existing < scan.board.storage.stubBytes,
+                      let snapshots = try? InstallPreflight.timeMachineLocalSnapshots(commands: commands),
+                      !snapshots.isEmpty {
+                target.unavailableReason = "Time Machine local snapshots (\(snapshots.count)) may prevent shrinking macOS. Delete local snapshots in Terminal (tmutil deletelocalsnapshots) or wait for backups to finish, then check again."
             }
             result.append(target)
         }
@@ -260,6 +264,9 @@ private final class EngineState: @unchecked Sendable {
             throw InstallerError("Your selection changed; check this Mac again")
         }
         var plan = try makePlan(selection, target: target, software: template.software(id: selection.softwareID, storage: scan.board.storage), expandable: template.expandable, layoutBytes: scan.board.storage.stubBytes + template.minimum)
+        if scan.system.bootMode == "macOS" && target.shrinkBytes(for: plan.selection.bytes) > 0 {
+            try InstallPreflight.validateTimeMachineSnapshots(commands: commands)
+        }
         plan.fingerprint = scan.fingerprint; plan.policyFingerprint = configuration.policyFingerprint
         plans.removeAll(); plans[plan.id] = (plan, scan.fingerprint); return plan
     }

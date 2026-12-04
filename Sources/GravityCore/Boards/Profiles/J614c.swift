@@ -9,8 +9,8 @@ enum J614c {
         firmwareMachine: "j614c",
         firmware: M4Firmware(board: "j614c", radio: BroadcomRadioFirmware(module: "mriya"), trackpad: true,
             camera: J616cISPData.setfile.forBoard("j614c")),
-        presentation: BoardPresentation(symbol: "laptopcomputer", status: "Untested",
-            notes: "Untested on hardware. Uses Mriya radio firmware and this Mac’s trackpad firmware.",
+        presentation: BoardPresentation(marketingName: "14-inch MacBook Pro with M4 Max", symbol: "laptopcomputer", status: "Untested",
+            notes: "Untested on hardware.",
             powerButtonHelp: "Hold the power button at the top-right of the keyboard until startup options appear.",
             postInstallNote: "Installation and hardware behavior have not been tested on this board."))
 }

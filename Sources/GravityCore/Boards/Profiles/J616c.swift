@@ -9,8 +9,8 @@ enum J616c {
         firmwareMachine: "j616c",
         firmware: M4Firmware(board: "j616c", radio: BroadcomRadioFirmware(module: "hostomel"), trackpad: true,
             camera: J616cISPData.setfile.forBoard("j616c")),
-        presentation: BoardPresentation(symbol: "laptopcomputer", status: "Alpha",
-            notes: "Uses Hostomel radio firmware and this Mac’s trackpad firmware.",
+        presentation: BoardPresentation(marketingName: "16-inch MacBook Pro with M4 Max", symbol: "laptopcomputer", status: "Alpha",
+            notes: "",
             powerButtonHelp: "Hold the power button at the top-right of the keyboard until startup options appear.",
             postInstallNote: "ISP data is extracted locally; module-specific camera calibration remains separate."))
 }

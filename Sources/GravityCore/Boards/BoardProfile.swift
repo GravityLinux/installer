@@ -12,16 +12,32 @@ public struct HardwareIdentity: Codable, Equatable, Sendable {
 }
 
 public struct BoardPresentation: Codable, Sendable {
-    /// Assigned from BoardProfile.id, never a separate marketing name.
     public internal(set) var productNumber = ""
+    public let marketingName: String
     public let symbol: String
     public let status: String
     public let notes: String
     public let powerButtonHelp: String
     public let postInstallNote: String?
-    public init(symbol: String = "desktopcomputer", status: String, notes: String, powerButtonHelp: String, postInstallNote: String? = nil) {
-        self.symbol = symbol; self.status = status; self.notes = notes; self.powerButtonHelp = powerButtonHelp
+    public var displayTitle: String {
+        marketingName.isEmpty ? productNumber : "\(marketingName) (\(productNumber))"
+    }
+    public init(marketingName: String = "", symbol: String = "desktopcomputer", status: String, notes: String = "", powerButtonHelp: String, postInstallNote: String? = nil) {
+        self.marketingName = marketingName; self.symbol = symbol; self.status = status; self.notes = notes; self.powerButtonHelp = powerButtonHelp
         self.postInstallNote = postInstallNote
+    }
+    private enum CodingKeys: String, CodingKey {
+        case productNumber, marketingName, symbol, status, notes, powerButtonHelp, postInstallNote
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        productNumber = try c.decodeIfPresent(String.self, forKey: .productNumber) ?? ""
+        marketingName = try c.decodeIfPresent(String.self, forKey: .marketingName) ?? ""
+        symbol = try c.decodeIfPresent(String.self, forKey: .symbol) ?? "desktopcomputer"
+        status = try c.decode(String.self, forKey: .status)
+        notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        powerButtonHelp = try c.decode(String.self, forKey: .powerButtonHelp)
+        postInstallNote = try c.decodeIfPresent(String.self, forKey: .postInstallNote)
     }
 }
 

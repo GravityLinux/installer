@@ -9,8 +9,8 @@ enum J616s {
         firmwareMachine: "j616s",
         firmware: M4Firmware(board: "j616s", radio: BroadcomRadioFirmware(module: "hostomel"), trackpad: true,
             camera: J616cISPData.setfile.forBoard("j616s")),
-        presentation: BoardPresentation(symbol: "laptopcomputer", status: "Untested",
-            notes: "Untested on hardware. Uses Hostomel radio firmware and this Mac’s trackpad firmware.",
+        presentation: BoardPresentation(marketingName: "16-inch MacBook Pro with M4 Pro", symbol: "laptopcomputer", status: "Untested",
+            notes: "Untested on hardware.",
             powerButtonHelp: "Hold the power button at the top-right of the keyboard until startup options appear.",
             postInstallNote: "Installation and hardware behavior have not been tested on this board."))
 }

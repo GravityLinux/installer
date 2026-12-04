@@ -5,14 +5,18 @@ enum InstallPreflight {
     static let minimumRetainedWorkingSpaceBytes: Int64 = 1 * 1024 * 1024 * 1024
     static let estimatedDownloadCacheBufferBytes: Int64 = 3 * 1024 * 1024 * 1024
 
-    static func validateTimeMachineSnapshots(commands: CommandRunning) throws {
+    static func timeMachineLocalSnapshots(commands: CommandRunning) throws -> [String] {
         let output = try commands.run("/usr/bin/tmutil", ["listlocalsnapshots", "/"], input: nil)
-        let lines = String(decoding: output, as: UTF8.self)
+        return String(decoding: output, as: UTF8.self)
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && !$0.hasPrefix("Snapshots for disk") }
-        try require(lines.isEmpty,
-            "Time Machine local snapshots (\(lines.count)) may prevent shrinking macOS. Delete local snapshots in Terminal (tmutil deletelocalsnapshots) or wait for backups to finish, then try again.")
+            .filter { $0.hasPrefix("com.apple.TimeMachine.") }
+    }
+
+    static func validateTimeMachineSnapshots(commands: CommandRunning) throws {
+        let snapshots = try timeMachineLocalSnapshots(commands: commands)
+        try require(snapshots.isEmpty,
+            "Time Machine local snapshots (\(snapshots.count)) may prevent shrinking macOS. Delete local snapshots in Terminal (tmutil deletelocalsnapshots) or wait for backups to finish, then try again.")
     }
 
     static func validateFileVaultConversion(container: [String: Any], commands: CommandRunning) throws {

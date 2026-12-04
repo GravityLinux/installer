@@ -572,8 +572,12 @@ private func makeMultiFixture() throws -> (TemporaryDirectory, MultiContainerDis
         }
     }
     try InstallPreflight.validateTimeMachineSnapshots(commands: TMStubCommands(tm: "Snapshots for disk /:\n", fd: ""))
+    try InstallPreflight.validateTimeMachineSnapshots(commands: TMStubCommands(
+        tm: "Snapshots for volume group containing disk /:\ncom.apple.os.update-60587424F5399FC05D957DF05B4D2F65543462495C77AEF520F790FBB57CB212\n",
+        fd: ""
+    ))
     #expect(throws: (any Error).self) {
-        try InstallPreflight.validateTimeMachineSnapshots(commands: TMStubCommands(tm: "Snapshots for disk /:\ncom.apple.TimeMachine.2026-12-01-120000.local\n", fd: ""))
+        try InstallPreflight.validateTimeMachineSnapshots(commands: TMStubCommands(tm: "Snapshots for volume group containing disk /:\ncom.apple.os.update-abc\ncom.apple.TimeMachine.2026-12-01-120000.local\n", fd: ""))
     }
     try InstallPreflight.validateFileVaultConversion(container: ["Volumes": [["CryptoMigrationOn": false]]], commands: TMStubCommands(tm: "", fd: "FileVault is On.\n"))
     #expect(throws: (any Error).self) {
