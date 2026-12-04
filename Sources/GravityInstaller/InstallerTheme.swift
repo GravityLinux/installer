@@ -88,6 +88,8 @@ private final class InstallerWindowHostView: NSView {
             window.styleMask.insert(.fullSizeContentView)
             window.backgroundColor = .white
             window.isMovableByWindowBackground = true
+            window.makeFirstResponder(nil)
+            window.makeKeyAndOrderFront(nil)
         }
         let parentSize = window.standardWindowButton(.closeButton)?.superview?.bounds.size ?? .zero
         if parentSize != lastParentSize {
@@ -136,8 +138,18 @@ struct PillButton: View {
         }.buttonStyle(InstallerButtonStyle()).opacity(enabled ? 1 : 0.35)
     }
 }
-private struct InstallerButtonStyle: ButtonStyle {
+struct InstallerButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View { configuration.label.opacity(configuration.isPressed ? 0.85 : 1) }
+}
+
+extension View {
+    @ViewBuilder func withoutFocusRing() -> some View {
+        if #available(macOS 14.0, *) {
+            self.focusEffectDisabled()
+        } else {
+            self
+        }
+    }
 }
 
 /// A scroll view proposes an unspecified height. Re-propose its viewport to the

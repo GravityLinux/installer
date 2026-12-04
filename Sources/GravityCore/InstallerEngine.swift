@@ -738,9 +738,13 @@ private final class EngineState: @unchecked Sendable {
         do {
             events(InstallEvent(.repair))
             _ = try commands.run("/sbin/mount", ["-u", "-w", systemVolume.path], input: nil)
-            if !fm.fileExists(atPath: recordURL.path), let app = configuration.appBundle {
-                try copy(app, systemVolume.appending("Finish Installation.app"))
-                try write(existingBoot, to: boot)
+            let stage2App = systemVolume.appending("Finish Installation.app")
+            if let app = configuration.appBundle {
+                let needsRefresh = !fm.fileExists(atPath: recordURL.path) || !fm.fileExists(atPath: stage2App.appending("Contents/MacOS/\(Stage2Launcher.executableName)").path)
+                if needsRefresh {
+                    try copy(app, stage2App)
+                    try write(existingBoot, to: boot)
+                }
             }
             let source = currentPreboot.appending("\(scan.current.vgid)/var/db/AdminUserRecoveryInfo.plist")
             let dest = prebootVolume.appending("\(os.vgid)/var/db/AdminUserRecoveryInfo.plist")
@@ -750,10 +754,13 @@ private final class EngineState: @unchecked Sendable {
             record.complete = false
             record.developerMode = configuration.developer; record.boardProfileID = scan.board.id; record.hardware = scan.system.hardware
             try write(JSONEncoder().encode(record), to: recordURL)
+            if fm.fileExists(atPath: stage2App.appending("Contents/Info.plist").path) {
+                try Stage2Launcher.configure(app: stage2App, record: record, board: scan.board)
+            }
             try prepareBoot(os, credentials: credentials, recovery: scan.system.bootMode.contains("recoveryOS"))
             events(InstallEvent(.restart))
         } catch {
-            throw InstallerError(error.localizedDescription, didBeginMutation: true)
+            throw InstallerError(describeFailure(error), didBeginMutation: true)
         }
     }
 

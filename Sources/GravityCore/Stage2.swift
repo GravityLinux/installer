@@ -123,3 +123,150 @@ struct Stage2Context {
         }
     }
 }
+
+/// Configures the embedded Recovery `Finish Installation.app` to launch via an
+/// Apple-platform `/bin/sh` wrapper. When selected directly in Startup Options
+/// via `.IAPhysicalMedia`, macOS Recovery skips `Recovery Springboard` (leaving
+/// `Installer Progress` covering the screen at 10% and never invoking
+/// `KeyRecoveryAssistant` to enable AMFI's permissive trustcache). The wrapper
+/// dismisses `Installer Progress`, launches the native SwiftUI installer if
+/// permitted by AMFI, and otherwise falls back cleanly to Apple's `Terminal.app`
+/// with a pure-shell finalizer using only platform binaries.
+enum Stage2Launcher {
+    static let executableName = "stage2-launcher"
+    static let fallbackScriptName = "step2-fallback.sh"
+
+    static func configure(app: URL, record: Stage2Record, board: BoardProfile) throws {
+        let macosDir = app.appending("Contents/MacOS")
+        let resourcesDir = app.appending("Contents/Resources")
+        let launcherURL = macosDir.appending(executableName)
+        let fallbackURL = resourcesDir.appending(fallbackScriptName)
+
+        let launcherScript = """
+        #!/bin/sh
+        # SPDX-License-Identifier: GPL-2.0-only
+        set -u
+        dir="$(cd "$(dirname "$0")" && pwd)"
+        res="$(cd "$dir/../Resources" && pwd)"
+        env_name="$(/usr/sbin/sysctl -n hw.osenvironment 2>/dev/null || true)"
+        if [ "$env_name" = "recoveryos" ]; then
+            log="/var/log/gravity-stage2-launch.log"
+            {
+                echo "=== Gravity Stage 2 launch $(/bin/date -u) ==="
+                echo "env=$env_name trustcache=$(/usr/sbin/sysctl -n security.mac.amfi.exec_requires_trustcache 2>/dev/null || echo unknown)"
+            } >>"$log" 2>/dev/null || true
+            # Dismiss the fullscreen 10% Apple-logo progress splash that Recovery
+            # leaves up when bypassing Recovery Springboard for .IAPhysicalMedia.
+            /bin/launchctl stop com.apple.InstallerProgress >/dev/null 2>&1 || true
+            /usr/bin/killall "Installer Progress" launchprogresswindow >/dev/null 2>&1 || true
+            if "$dir/gravity-installer" --version >/dev/null 2>&1; then
+                echo "Launching native gravity-installer GUI" >>"$log" 2>/dev/null || true
+                exec "$dir/gravity-installer"
+            fi
+            rc=$?
+            echo "Native gravity-installer blocked or failed (rc=$rc); falling back to Terminal" >>"$log" 2>/dev/null || true
+            exec /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal "$res/\(fallbackScriptName)"
+        fi
+        exec "$dir/gravity-installer" "$@"
+        """
+        try write(Data(launcherScript.utf8), to: launcherURL)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcherURL.path)
+
+        let reg = board.boot.registration
+        let fallbackScript = """
+        #!/bin/sh
+        # SPDX-License-Identifier: GPL-2.0-only
+        set -e
+
+        VGID="\(record.vgid)"
+        PREBOOT_UUID="\(record.prebootUUID)"
+        ENTRY_POINT="\(reg.entryPoint)"
+        LOWEST_VADDR="\(reg.lowestVirtualAddress)"
+
+        res="$(cd "$(dirname "$0")" && pwd)"
+        system_dir="$(cd "$res/../../.." && pwd)"
+        os_name="$(basename "$system_dir")"
+
+        printf '\\033[2J\\033[H'
+        echo "Gravity Linux installer (stage 2)"
+        echo
+        echo "Volume: $os_name ($VGID)"
+        echo
+
+        /usr/bin/bputil -d -v "$VGID" >/tmp/gravity-bp.txt
+
+        if ! /usr/bin/grep -q ': Paired' /tmp/gravity-bp.txt; then
+            echo "This Mac did not start up in the recovery environment paired with $os_name."
+            echo "Press Enter to select $os_name as the default startup volume and shut down."
+            read _
+            while ! /usr/sbin/bless --setBoot --mount "$system_dir"; do
+                echo "bless failed. Check your password and press Enter to try again."
+                read _
+            done
+            echo "Shutting down. Wait 20 seconds, then hold the power button until Startup Options appears and choose $os_name."
+            echo "Press Enter to shut down."
+            read _
+            /sbin/shutdown -h now
+            exit 1
+        fi
+
+        if ! /usr/bin/grep -q 'one true recoveryOS' /tmp/gravity-bp.txt; then
+            echo "Finalization requires One True Recovery (1TR)."
+            echo "Shut down, wait 20 seconds, then press and hold the power button continuously until Startup Options appears."
+            echo "Press Enter to shut down."
+            read _
+            /sbin/shutdown -h now
+            exit 1
+        fi
+
+        echo "You will be prompted for your macOS administrator credentials twice."
+        echo "Press Enter to continue."
+        read _
+
+        while ! /usr/bin/bputil -nc -v "$VGID"; do
+            echo
+            echo "bputil failed. Check your password and press Enter to try again."
+            read _
+        done
+
+        isc_dir="/System/Volumes/iSCPreboot/$VGID"
+        if [ -d "$isc_dir/boot" ]; then
+            /usr/sbin/diskutil mount "$PREBOOT_UUID" >/dev/null 2>&1 || true
+            preboot_mnt="$(/usr/sbin/diskutil info "$PREBOOT_UUID" | /usr/bin/awk -F': *' '/Mount Point:/{print $2; exit}')"
+            if [ -n "$preboot_mnt" ] && [ -d "$preboot_mnt/$VGID/var" ]; then
+                /bin/cp -Rn "$preboot_mnt/$VGID/var/." "$isc_dir/var/" 2>/dev/null || /bin/cp -R "$preboot_mnt/$VGID/var/." "$isc_dir/var/"
+            fi
+        fi
+
+        echo
+        while ! /usr/bin/kmutil configure-boot -c "$res/boot.bin" --raw --entry-point "$ENTRY_POINT" --lowest-virtual-address "$LOWEST_VADDR" -v "$system_dir"; do
+            echo
+            echo "kmutil failed. Check your password and press Enter to try again."
+            read _
+        done
+
+        echo
+        echo "Wrapping up..."
+        /sbin/mount -u -w "$system_dir"
+        if [ -e "$system_dir/.IAPhysicalMedia" ]; then
+            /bin/mv "$system_dir/.IAPhysicalMedia" "$system_dir/IAPhysicalMedia-disabled.plist"
+        fi
+        if [ -e "$system_dir/System/Library/CoreServices/SystemVersion-disabled.plist" ]; then
+            /bin/mv -f "$system_dir/System/Library/CoreServices/SystemVersion-disabled.plist" "$system_dir/System/Library/CoreServices/SystemVersion.plist"
+        fi
+
+        echo
+        echo "Gravity Linux installation is complete! Press Enter to restart."
+        read _
+        /sbin/reboot
+        """
+        try write(Data(fallbackScript.utf8), to: fallbackURL)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fallbackURL.path)
+
+        let infoURL = app.appending("Contents/Info.plist")
+        var info = try plist(infoURL)
+        info["CFBundleExecutable"] = executableName
+        info["CFBundleDisplayName"] = "Finish Installation"
+        try writePlist(info, infoURL)
+    }
+}

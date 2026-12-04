@@ -107,7 +107,8 @@ final class StubInstaller {
             throw InstallerError("Could not mount the new startup volumes")
         }
         let preboot = prebootVolume.appending(os.vgid), restore = preboot.appending(restorePath), cs = systemVolume.appending("System/Library/CoreServices")
-        events(InstallEvent(.stage2App)); try copy(app, systemVolume.appending("Finish Installation.app"))
+        let stage2App = systemVolume.appending("Finish Installation.app")
+        events(InstallEvent(.stage2App)); try copy(app, stage2App)
         let bootstrapRecord = Stage2Record(
             version: 1,
             vgid: os.vgid,
@@ -121,7 +122,8 @@ final class StubInstaller {
             hardware: initialRecord?.hardware ?? system.hardware,
             developerMode: initialRecord?.developerMode
         )
-        try write(JSONEncoder().encode(bootstrapRecord), to: systemVolume.appending("Finish Installation.app/Contents/Resources/stage2.json"))
+        try write(JSONEncoder().encode(bootstrapRecord), to: stage2App.appending("Contents/Resources/stage2.json"))
+        try Stage2Launcher.configure(app: stage2App, record: bootstrapRecord, board: board)
         var sysver = systemVersion; sysver["ProductUserVisibleVersion"] = string(sysver["ProductUserVisibleVersion"]) + " (stub)"
         stubInfo = ["board_profile": board.id, "vgid": os.vgid, "system_version": sysver, "manifest_info": ["build_number": dict(identity["Info"])["BuildNumber"] ?? "", "variant": board.restore.variant, "device_class": system.device, "board_id": identity["ApBoardID"] ?? "", "chip_id": identity["ApChipID"] ?? ""]]
         events(InstallEvent(.systemVolume)); try extractPath("usr/standalone/bootcaches.plist", systemVolume)

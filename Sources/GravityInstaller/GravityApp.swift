@@ -102,7 +102,7 @@ private typealias T = InstallerTheme
                         Text("How we keep your Mac safe").font(T.font(12)).foregroundStyle(T.muted)
                     }.lineSpacing(1)
                 }.multilineTextAlignment(.leading)
-            }.buttonStyle(.plain)
+            }.buttonStyle(.plain).withoutFocusRing()
         }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 24).padding(.top, 28).padding(.bottom, 24).frame(width: 216).background(T.surface)
     }
     @ViewBuilder private var content: some View {
@@ -389,7 +389,11 @@ private typealias T = InstallerTheme
             }.frame(maxWidth: .infinity)
             VStack(alignment: .leading, spacing: 16) {
                 completionNote("Want to start up in macOS instead?", "Shut down, then press and hold the power button until startup options appear, and choose Macintosh HD.", icon: "power")
-                if let text = model.board?.postInstallNote { completionNote("Good to know in this alpha", text.replacingOccurrences(of: "Good to know in this alpha: ", with: ""), icon: "info.circle") }
+                if let text = model.board?.postInstallNote {
+                    let body = text.replacingOccurrences(of: "Good to know in this alpha: ", with: "")
+                    let sentence = body.isEmpty ? body : body.prefix(1).uppercased() + body.dropFirst()
+                    completionNote("Good to know in this alpha", sentence, icon: "info.circle")
+                }
             }
             Spacer(minLength: 0)
         }
