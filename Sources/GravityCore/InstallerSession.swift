@@ -210,18 +210,32 @@ private final class PrivilegedProcess: @unchecked Sendable {
                 throw InstallerError("The privileged installer did not start correctly.")
             }
         } catch {
-            if process.isRunning { process.terminate() }
-            process.waitUntilExit()
+            shutdown(timeoutSeconds: 1.0)
             throw error
         }
     }
 
-    deinit {
+    private func shutdown(timeoutSeconds: TimeInterval) {
         try? input.fileHandleForWriting.close()
+        try? output.fileHandleForReading.close()
+        try? errors.fileHandleForReading.close()
+        let pid = process.processIdentifier
         if process.isRunning {
             process.terminate()
-            process.waitUntilExit()
+            let deadline = Date().addingTimeInterval(timeoutSeconds)
+            while process.isRunning && Date() < deadline {
+                if pid > 0 {
+                    var status: Int32 = 0
+                    let reaped = waitpid(pid, &status, WNOHANG)
+                    if reaped == pid || (reaped < 0 && errno == ECHILD) { break }
+                }
+                Thread.sleep(forTimeInterval: 0.01)
+            }
         }
+    }
+
+    deinit {
+        shutdown(timeoutSeconds: 0.5)
     }
 
     func request(method: String, fields: [String: Any] = [:], credentials: Credentials? = nil, timeout: TimeInterval? = nil) throws -> Any {
