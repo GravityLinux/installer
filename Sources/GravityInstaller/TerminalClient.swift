@@ -71,6 +71,52 @@ enum TerminalClient {
         return Credentials(username: user, password: result)
     }
 
+    static func isRetryableCredentialError(_ error: Error) -> Bool {
+        guard let installerError = error as? InstallerError, !installerError.didBeginMutation else {
+            return false
+        }
+        let message = installerError.message.lowercased()
+        let retryableSubstrings = [
+            "incorrect macos administrator password",
+            "enter your macos administrator password",
+            "enter a valid macos machine-owner administrator login",
+            "use the administrator account currently logged in to macos",
+            "does not have administrator (sudo) privileges",
+            "invalid administrator credentials",
+            "apple rejected the administrator password",
+            "apple authentication failed",
+            "apple authentication timed out",
+            "macos authorization timed out",
+            "authentication or boot registration failed",
+        ]
+        return retryableSubstrings.contains(where: { message.contains($0) })
+    }
+
+    static func runAuthenticated(
+        defaultAdministrator: String,
+        demo: Bool,
+        promptCredentials: (String) throws -> Credentials = credentials,
+        onRetry: (String) -> Void = { message in
+            print("\n✗ \(message)\nTry again, or press Ctrl-C to cancel.\n")
+        },
+        operation: (Credentials) async throws -> Void
+    ) async throws {
+        if demo {
+            try await operation(Credentials(username: "demo", password: "demo"))
+            return
+        }
+        while true {
+            let auth = try promptCredentials(defaultAdministrator)
+            do {
+                try await operation(auth)
+                return
+            } catch {
+                guard isRetryableCredentialError(error) else { throw error }
+                onRetry(error.localizedDescription)
+            }
+        }
+    }
+
     static func run(_ options: LaunchOptions) async throws {
         ProcessSignalSupport.installCleanupHandlers()
         let output = TerminalOutput(api: options.api || options.inspect || options.handoff != nil)
@@ -99,8 +145,9 @@ enum TerminalClient {
                     throw InstallerError("Start the paired recovery in 1TR before finalizing")
                 }
                 guard try prompt("Type FINALIZE to continue") == "FINALIZE" else { return }
-                let auth = options.configuration.demo ? Credentials(username: "demo", password: "demo") : try credentials("")
-                try await session.finalize(credentials: auth)
+                try await runAuthenticated(defaultAdministrator: "", demo: options.configuration.demo) { auth in
+                    try await session.finalize(credentials: auth)
+                }
             }
             if try prompt("Restart now? y/N").lowercased() == "y" { try await session.powerOff(restart: true) }
             return
@@ -123,7 +170,9 @@ enum TerminalClient {
             let plan = try await session.planMaintenance(installationID: os.id, operation: action)
             for change in plan.changes { print("  • \(change)") }
             guard try prompt("Type \(action.confirmationWord) to continue") == action.confirmationWord else { return }
-            try await session.maintain(planID: plan.id, credentials: credentials(info.administrator))
+            try await runAuthenticated(defaultAdministrator: info.administrator, demo: options.configuration.demo) { auth in
+                try await session.maintain(planID: plan.id, credentials: auth)
+            }
             if action == .uninstall { print("Gravity Linux was removed."); return }
             print(restartGuide(os.name))
         } else {
@@ -147,8 +196,9 @@ enum TerminalClient {
             print("\nReview and install")
             for change in plan.changes { print("  • \(change)") }
             guard try prompt("Type INSTALL to begin") == "INSTALL" else { return }
-            let auth = options.configuration.demo ? Credentials(username: "demo", password: "demo") : try credentials(info.administrator)
-            try await session.install(planID: plan.id, credentials: auth)
+            try await runAuthenticated(defaultAdministrator: info.administrator, demo: options.configuration.demo) { auth in
+                try await session.install(planID: plan.id, credentials: auth)
+            }
             print(restartGuide(name))
         }
         if try prompt("Shut down now? y/N").lowercased() == "y" { try await session.powerOff(restart: false) }

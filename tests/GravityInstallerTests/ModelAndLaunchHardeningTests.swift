@@ -125,3 +125,43 @@ import GravityCore
         #expect(!text.contains("geteuid("))
     }
 }
+
+@Test func terminalClientRetriesOnWrongCredentialsWithoutExiting() async throws {
+    let attempts = [
+        Credentials(username: "wronguser", password: "bad"),
+        Credentials(username: "user", password: "wrongpass"),
+        Credentials(username: "user", password: "goodpass"),
+    ]
+    var promptIndex = 0
+    var retries: [String] = []
+    var accepted: Credentials?
+
+    try await TerminalClient.runAuthenticated(
+        defaultAdministrator: "user",
+        demo: false,
+        promptCredentials: { defaultAdmin in
+            #expect(defaultAdmin == "user")
+            let next = attempts[promptIndex]
+            promptIndex += 1
+            return next
+        },
+        onRetry: { retries.append($0) },
+        operation: { auth in
+            if auth.username != "user" {
+                throw InstallerError("Use the administrator account currently logged in to macOS: user.")
+            }
+            if auth.password != "goodpass" {
+                throw InstallerError("Incorrect macOS administrator password for user. Check your password and try again.")
+            }
+            accepted = auth
+        }
+    )
+
+    #expect(promptIndex == 3)
+    #expect(retries.count == 2)
+    #expect(accepted?.username == "user" && accepted?.password == "goodpass")
+
+    // Must not retry non-credential failures or post-mutation failures.
+    #expect(!TerminalClient.isRetryableCredentialError(InstallerError("Disk resize failed", didBeginMutation: false)))
+    #expect(!TerminalClient.isRetryableCredentialError(InstallerError("Incorrect macOS administrator password for user.", didBeginMutation: true)))
+}
