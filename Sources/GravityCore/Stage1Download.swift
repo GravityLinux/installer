@@ -9,7 +9,7 @@ enum Stage1Download {
 
     static func load(boot: BoardBootAssets, name: String, repository: URL, events: EventSink, session: URLSession? = nil) throws -> Data {
         let url = try boot.downloadURL(name, repository: repository)
-        events(InstallEvent(.stage1, detail: url.lastPathComponent))
+        events(InstallEvent(.stage1))
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 30; configuration.timeoutIntervalForResource = 60
         configuration.waitsForConnectivity = ReleaseCatalog.isLocalNetworkHost(url.host)
@@ -19,7 +19,7 @@ enum Stage1Download {
         let checksum = try fetch(url.appendingPathExtension("sha256"), limit: 4096, session: session)
         let bytes = try fetch(url, limit: maximumBytes, session: session)
         try verify(bytes, checksum: checksum, name: name)
-        events(InstallEvent(.stage1, fraction: 1, detail: url.lastPathComponent))
+        events(InstallEvent(.stage1, fraction: 1))
         return bytes
     }
 

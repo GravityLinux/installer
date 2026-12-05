@@ -50,7 +50,7 @@ import GravityCore
                 FileHandle.standardOutput.write(try JSONEncoder().encode(result) + Data([10]))
                 return
             }
-            if options.help { print(TerminalClient.usage); return }
+            if options.help { print(TerminalClient.formattedUsage()); return }
             if options.api || options.terminal || options.inspect || options.firmware != nil || options.handoff != nil {
                 Task {
                     do { try await TerminalClient.run(options); exit(0) }

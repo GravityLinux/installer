@@ -17,6 +17,8 @@ cp "$root/Resources/Info.plist" "$output/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :GravityRelease string $installer_release" "$output/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :GravityRevision string $installer_revision" "$output/Contents/Info.plist"
 cp "$root/install.sh" "$output/Contents/Resources/launch.sh"
+cp "$root/scripts/gravity-installer" "$output/Contents/Resources/gravity-installer"
+chmod 0755 "$output/Contents/Resources/gravity-installer"
 cp "$root/LICENSE" "$output/Contents/Resources/"
 cp -R "$root/Resources/fonts" "$output/Contents/Resources/"
 # Clean obsolete resources when rebuilding an existing output bundle.

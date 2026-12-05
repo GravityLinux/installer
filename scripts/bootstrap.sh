@@ -100,6 +100,24 @@ if true; then
     installer_status=$(/usr/bin/plutil -extract status raw -o - deployment.json)
     installer_display_version=$(/usr/bin/plutil -extract build.version raw -o - deployment.json)
     echo "Gravity Installer $installer_display_version: $installer_status at $installer_app"
+    # Install the short `gravity-installer` wrapper onto PATH (/usr/local/bin by default).
+    installer_cli_src="$installer_app/Contents/Resources/gravity-installer"
+    installer_bin_dir=${GRAVITY_BIN_DIR:-}
+    if [ -z "$installer_bin_dir" ] && [ "$installer_applications" = "/Applications" ]; then
+        installer_bin_dir=/usr/local/bin
+    fi
+    if [ -n "$installer_bin_dir" ] && [ -f "$installer_cli_src" ]; then
+        if [ "$(id -u)" = 0 ]; then
+            mkdir -p "$installer_bin_dir"
+            /usr/bin/install -m 0755 "$installer_cli_src" "$installer_bin_dir/gravity-installer"
+        elif [ -w "$installer_bin_dir" ] || { [ ! -e "$installer_bin_dir" ] && [ -w "$(dirname "$installer_bin_dir")" ]; }; then
+            mkdir -p "$installer_bin_dir"
+            /usr/bin/install -m 0755 "$installer_cli_src" "$installer_bin_dir/gravity-installer"
+        elif [ "$installer_can_write" = 0 ]; then
+            sudo mkdir -p "$installer_bin_dir"
+            sudo /usr/bin/install -m 0755 "$installer_cli_src" "$installer_bin_dir/gravity-installer"
+        fi
+    fi
     cd /
     rm -rf "$installer_work"
     trap - EXIT HUP INT TERM

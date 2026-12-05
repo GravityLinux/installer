@@ -165,3 +165,33 @@ import GravityCore
     #expect(!TerminalClient.isRetryableCredentialError(InstallerError("Disk resize failed", didBeginMutation: false)))
     #expect(!TerminalClient.isRetryableCredentialError(InstallerError("Incorrect macOS administrator password for user.", didBeginMutation: true)))
 }
+
+@Test func terminalStyleProgressBarAndHelpSectionsWork() throws {
+    // Color detection respects TTY, TERM=dumb, NO_COLOR, and FORCE_COLOR.
+    #expect(TerminalStyle.detect(environment: ["TERM": "xterm-256color"], isTTY: true).colorEnabled)
+    #expect(!TerminalStyle.detect(environment: ["TERM": "xterm-256color"], isTTY: false).colorEnabled)
+    #expect(!TerminalStyle.detect(environment: ["TERM": "dumb"], isTTY: true).colorEnabled)
+    #expect(!TerminalStyle.detect(environment: ["TERM": "xterm-256color", "NO_COLOR": "1"], isTTY: true).colorEnabled)
+    #expect(TerminalStyle.detect(environment: ["FORCE_COLOR": "1"], isTTY: false).colorEnabled)
+
+    // Progress bar formatting in both plain and color modes.
+    let plain = TerminalStyle(colorEnabled: false)
+    let mid = TerminalOutput.formatProgressBar(fraction: 0.5, detail: "2.0 GB / 4.0 GB", width: 10, style: plain)
+    #expect(mid == "  [█████░░░░░]  50% · 2.0 GB / 4.0 GB")
+    let done = TerminalOutput.formatProgressBar(fraction: 1.0, width: 10, style: plain)
+    #expect(done == "  [██████████] 100% ✓")
+    let colored = TerminalOutput.formatProgressBar(fraction: 0.5, width: 10, style: TerminalStyle(colorEnabled: true))
+    #expect(colored.contains("\u{1B}["))
+
+    // Help output lists Developer options in a dedicated section below Standard options.
+    let stdIdx = try #require(TerminalClient.usage.range(of: "Standard options:")?.lowerBound)
+    let devIdx = try #require(TerminalClient.usage.range(of: "Developer options:")?.lowerBound)
+    #expect(devIdx > stdIdx)
+    for flag in ["--developer", "--image-channel", "--allow-experimental-boards", "--bypass-image-checks", "--catalog", "--repository"] {
+        #expect(TerminalClient.usage.contains(flag))
+    }
+
+    // Bootloader step title does not expose m1n1.bin.
+    #expect(InstallStep.stage1.title == "Downloading the startup bootloader")
+    #expect(!InstallStep.stage1.title.contains("m1n1.bin"))
+}

@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+app="${GRAVITY_APPLICATIONS_DIR:-/Applications}/Gravity Installer.app"
+binary="$app/Contents/MacOS/gravity-installer"
+if [ ! -x "$binary" ]; then
+    echo "Gravity Installer is not installed at $app." >&2
+    exit 1
+fi
+exec "$binary" "$@"
