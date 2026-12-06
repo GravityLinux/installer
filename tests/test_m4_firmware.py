@@ -32,11 +32,11 @@ M4_BT_SOURCES = {
     "BCM4388C2_23.5.224.1474_PCIE_macOS_Willamette_"
     "Sakhalin_CLPC_3ANT_OS_AMKOR_20251203.bin": b"bluetooth-firmware-a",
     "BCM4388C2_EVTv1_PCIE_macOS_Willamette_"
-    "Sakhalin_CLPC_3ANT_OS_AMKOR_K_R_20240625.ptb": b"bluetooth-ptb-a",
+    "Sakhalin_CLPC_3ANT_OS_AMKOR_K_R_20240625.ptb": b"bluetooth-ptb",
     "BCM4388C2_23.5.224.1475_PCIE_macOS_Willamette_"
     "Sakhalin_CLPC_3ANT_OS_USI_20251203.bin": b"bluetooth-firmware-u",
     "BCM4388C2_EVTv1_PCIE_macOS_Willamette_"
-    "Sakhalin_CLPC_3ANT_OS_USI_K_R_20240625.ptb": b"bluetooth-ptb-u",
+    "Sakhalin_CLPC_3ANT_OS_USI_K_R_20240625.ptb": b"bluetooth-ptb",
 }
 
 M4_BT_OUTPUTS = {
@@ -95,7 +95,8 @@ def read_newc(path):
     """Return regular-file data from the small newc archives we generate."""
     data = Path(path).read_bytes()
     offset = 0
-    files = {}
+    inodes = {}
+    bodies = {}
 
     while True:
         offset = (offset + 3) & ~3
@@ -105,7 +106,7 @@ def read_newc(path):
             int(data[offset + 6 + i * 8:offset + 14 + i * 8], 16)
             for i in range(13)
         ]
-        mode, size, namesize = fields[1], fields[6], fields[11]
+        inode, mode, size, namesize = fields[0], fields[1], fields[6], fields[11]
         offset += 110
         name = data[offset:offset + namesize - 1].decode("ascii")
         offset += namesize
@@ -114,9 +115,14 @@ def read_newc(path):
         offset += size
 
         if name == "TRAILER!!!":
-            return files
+            return {
+                entry: bodies.get(entry_inode, b"")
+                for entry, entry_inode in inodes.items()
+            }
         if mode & 0o170000 == 0o100000:
-            files[name] = body
+            inodes[name] = inode
+            if body or inode not in bodies:
+                bodies[inode] = body
 
 
 class M4FirmwareTest(unittest.TestCase):
@@ -174,13 +180,20 @@ class M4FirmwareTest(unittest.TestCase):
         cpio_files = read_newc(out / "firmware.cpio")
         self.assertEqual(expected, set(cpio_files))
 
-        manifest = cpio_files["vendorfw/.vendorfw.manifest"].decode("ascii")
-        for name, fwfile in selected.items():
+        manifest = cpio_files["vendorfw/.vendorfw.manifest"].decode("ascii").splitlines()
+        seen = {}
+        for name, fwfile in sorted(selected.items()):
             self.assertEqual(fwfile.data, cpio_files[f"vendorfw/{name}"])
-            self.assertIn(f"FILE {name} SHA256 {fwfile.sha}", manifest)
+            if fwfile.sha in seen:
+                self.assertIn(f"LINK {name} {seen[fwfile.sha]}", manifest)
+            else:
+                seen[fwfile.sha] = name
+                self.assertIn(f"FILE {name} SHA256 {fwfile.sha}", manifest)
 
         with tarfile.open(out / "firmware.tar") as archive:
             self.assertEqual(set(selected), set(archive.getnames()))
+            for name, fwfile in selected.items():
+                self.assertEqual(fwfile.data, archive.extractfile(name).read())
 
     def test_m4_wifi_profile_is_required_for_generic_aliases(self):
         files = dict(WiFiFWCollection(str(self.wifi)).files())
