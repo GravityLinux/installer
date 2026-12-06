@@ -30,18 +30,20 @@ M4_WIFI_OUTPUTS = {
 
 M4_BT_SOURCES = {
     "BCM4388C2_23.5.224.1474_PCIE_macOS_Willamette_"
-    "Sakhalin_CLPC_3ANT_OS_AMKOR_20251203.bin": b"bluetooth-firmware",
+    "Sakhalin_CLPC_3ANT_OS_AMKOR_20251203.bin": b"bluetooth-firmware-a",
     "BCM4388C2_EVTv1_PCIE_macOS_Willamette_"
-    "Sakhalin_CLPC_3ANT_OS_AMKOR_K_R_20240625.ptb": b"bluetooth-ptb",
+    "Sakhalin_CLPC_3ANT_OS_AMKOR_K_R_20240625.ptb": b"bluetooth-ptb-a",
     "BCM4388C2_23.5.224.1475_PCIE_macOS_Willamette_"
-    "Sakhalin_CLPC_3ANT_OS_USI_20251203.bin": b"wrong-bluetooth-vendor",
+    "Sakhalin_CLPC_3ANT_OS_USI_20251203.bin": b"bluetooth-firmware-u",
     "BCM4388C2_EVTv1_PCIE_macOS_Willamette_"
-    "Sakhalin_CLPC_3ANT_OS_USI_K_R_20240625.ptb": b"wrong-bluetooth-ptb",
+    "Sakhalin_CLPC_3ANT_OS_USI_K_R_20240625.ptb": b"bluetooth-ptb-u",
 }
 
 M4_BT_OUTPUTS = {
     "brcm/brcmbt4388c2-apple,sakhalin-a.bin",
     "brcm/brcmbt4388c2-apple,sakhalin-a.ptb",
+    "brcm/brcmbt4388c2-apple,sakhalin-u.bin",
+    "brcm/brcmbt4388c2-apple,sakhalin-u.ptb",
 }
 
 
@@ -136,7 +138,7 @@ class M4FirmwareTest(unittest.TestCase):
             path = self.wifi / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-        for name, data in M4_BT_SOURCES.items():
+        for name, data in (M4_BT_SOURCES | J713_BT_SOURCES).items():
             path = self.bluetooth / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
@@ -190,8 +192,15 @@ class M4FirmwareTest(unittest.TestCase):
             dict(WiFiFWCollection(str(self.wifi), machine="j773g").files())
 
     def test_m4_bluetooth_profile_fails_on_incomplete_input(self):
-        next(self.bluetooth.glob("*AMKOR*.ptb")).unlink()
+        next(self.bluetooth.glob("*Sakhalin*AMKOR*.ptb")).unlink()
         with self.assertRaisesRegex(FileNotFoundError, "sakhalin-a.ptb"):
+            dict(BluetoothFWCollection(
+                str(self.bluetooth), machine="j773g"
+            ).files())
+
+    def test_m4_bluetooth_profile_requires_usi_vendor(self):
+        next(self.bluetooth.glob("*Sakhalin*USI*.bin")).unlink()
+        with self.assertRaisesRegex(FileNotFoundError, "sakhalin-u.bin"):
             dict(BluetoothFWCollection(
                 str(self.bluetooth), machine="j773g"
             ).files())

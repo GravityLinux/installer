@@ -17,9 +17,12 @@ INCOMPLETE_CHIPS = set([
 ])
 
 MACHINE_OUTPUTS = {
+    # The M4 Mac mini ships with modules from either vendor.
     "j773g": (
         "brcm/brcmbt4388c2-apple,sakhalin-a.bin",
         "brcm/brcmbt4388c2-apple,sakhalin-a.ptb",
+        "brcm/brcmbt4388c2-apple,sakhalin-u.bin",
+        "brcm/brcmbt4388c2-apple,sakhalin-u.ptb",
     ),
     # The 13-inch M4 MacBook Air ships with modules from either vendor.
     "j713": (
