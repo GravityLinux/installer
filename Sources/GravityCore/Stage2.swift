@@ -127,17 +127,46 @@ struct Stage2Context {
     }
 }
 
-/// Configures the embedded Recovery `Finish Installation.app` to launch via an
-/// Apple-platform `/bin/sh` wrapper. When selected directly in Startup Options
-/// via `.IAPhysicalMedia`, macOS Recovery skips `Recovery Springboard` (leaving
-/// `Installer Progress` covering the screen at 10% and never invoking
-/// `KeyRecoveryAssistant` to enable AMFI's permissive trustcache). The wrapper
-/// dismisses `Installer Progress`, launches the native SwiftUI installer if
-/// permitted by AMFI, and otherwise falls back cleanly to Apple's `Terminal.app`
-/// with a pure-shell finalizer using only platform binaries.
+/// Configures the embedded Recovery `Finish Installation.app` and `.IAPhysicalMedia`
+/// for Apple Silicon 1TR handoff. macOS Recovery validates `.IAPhysicalMedia`'s
+/// `ProductVersion` against the Mac's minimum supported macOS version and requires
+/// the minimal `Info.plist` + `en.lproj/InfoPlist.strings` bundle metadata so
+/// `Recovery Springboard` launches the `/bin/sh` wrapper (`stage2-launcher`).
+/// The wrapper dismisses `Installer Progress` defensively, launches the native
+/// SwiftUI installer when AMFI permits, and otherwise falls back cleanly to
+/// Apple's `Terminal.app` with a pure-shell finalizer using only platform binaries.
 enum Stage2Launcher {
     static let executableName = "stage2-launcher"
     static let fallbackScriptName = "step2-fallback.sh"
+
+    static func physicalMediaPlist(systemVersion: [String: Any]) -> [String: Any] {
+        let productVersion = string(systemVersion["ProductVersion"])
+        let productBuildVersion = string(systemVersion["ProductBuildVersion"])
+        return [
+            "AppName": "Finish Installation.app",
+            "ProductBuildVersion": productBuildVersion.isEmpty ? "25G83" : productBuildVersion,
+            "ProductVersion": productVersion.isEmpty ? "26.6.2" : productVersion
+        ]
+    }
+
+    static func refreshPhysicalMedia(systemVolume: URL) throws {
+        let core = systemVolume.appending("System/Library/CoreServices")
+        let enabledVersion = core.appending("SystemVersion.plist")
+        let disabledVersion = core.appending("SystemVersion-disabled.plist")
+        let versionURL = fm.fileExists(atPath: enabledVersion.path) ? enabledVersion : disabledVersion
+        guard fm.fileExists(atPath: versionURL.path) else { return }
+        let sysver = try plist(versionURL)
+        let updated = physicalMediaPlist(systemVersion: sysver)
+        let activeMedia = systemVolume.appending(".IAPhysicalMedia")
+        let disabledMedia = systemVolume.appending("IAPhysicalMedia-disabled.plist")
+        if fm.fileExists(atPath: activeMedia.path) {
+            try writePlist(updated, activeMedia)
+        } else if fm.fileExists(atPath: disabledMedia.path) {
+            try writePlist(updated, disabledMedia)
+        } else {
+            try writePlist(updated, activeMedia)
+        }
+    }
 
     static func configure(app: URL, record: Stage2Record, board: BoardProfile) throws {
         let macosDir = app.appending("Contents/MacOS")
@@ -158,15 +187,15 @@ enum Stage2Launcher {
                 echo "=== Gravity Stage 2 launch $(/bin/date -u) ==="
                 echo "env=$env_name trustcache=$(/usr/sbin/sysctl -n security.mac.amfi.exec_requires_trustcache 2>/dev/null || echo unknown)"
             } >>"$log" 2>/dev/null || true
-            # Dismiss the fullscreen 10% Apple-logo progress splash that Recovery
-            # leaves up when bypassing Recovery Springboard for .IAPhysicalMedia.
+            # Defensively dismiss Installer Progress if Recovery skipped Springboard.
             /bin/launchctl stop com.apple.InstallerProgress >/dev/null 2>&1 || true
             /usr/bin/killall "Installer Progress" launchprogresswindow >/dev/null 2>&1 || true
-            if "$dir/gravity-installer" --version >/dev/null 2>&1; then
+            rc=0
+            "$dir/gravity-installer" --version >/dev/null 2>&1 || rc=$?
+            if [ "$rc" -eq 0 ]; then
                 echo "Launching native gravity-installer GUI" >>"$log" 2>/dev/null || true
                 exec "$dir/gravity-installer"
             fi
-            rc=$?
             echo "Native gravity-installer blocked or failed (rc=$rc); falling back to Terminal" >>"$log" 2>/dev/null || true
             exec /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal "$res/\(fallbackScriptName)"
         fi
@@ -266,10 +295,15 @@ enum Stage2Launcher {
         try write(Data(fallbackScript.utf8), to: fallbackURL)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fallbackURL.path)
 
+        let lprojDir = resourcesDir.appending("en.lproj")
+        try mkdir(lprojDir)
+        try write(Data("\"CFBundleDisplayName\" = \"Finish Installation\";\n".utf8), to: lprojDir.appending("InfoPlist.strings"))
+
         let infoURL = app.appending("Contents/Info.plist")
-        var info = try plist(infoURL)
-        info["CFBundleExecutable"] = executableName
-        info["CFBundleDisplayName"] = "Finish Installation"
+        let info: [String: Any] = [
+            "CFBundleDisplayName": "Finish Installation",
+            "CFBundleExecutable": executableName
+        ]
         try writePlist(info, infoURL)
     }
 }

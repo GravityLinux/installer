@@ -57,12 +57,20 @@ func factory(_ blobs: [Data], record: String = "BTBF") throws -> Data {
     let temp = try TemporaryDirectory(), wifi = temp.url.appending("wifi"), bluetooth = temp.url.appending("bluetooth")
     for (dest, source) in J773gFirmwareCollectors.wifiAliases { try write(Data((dest.hasSuffix(".txt") ? "boardrev =0x14\nmacaddr=00:00:00:00:00:00\n" : dest).utf8), to: wifi.appending(source)) }
     try mkdir(bluetooth)
-    for (vendor, content) in [("AMKOR", "correct"), ("USI", "wrong")] {
+    for (vendor, content) in [("AMKOR", "amkor"), ("USI", "usi"), ("MUR", "ignored")] {
         for ext in ["bin", "ptb"] { try write(Data((content + ext).utf8), to: bluetooth.appending("BCM4388C2_23.5_PCIE_macOS_Willamette_Sakhalin_CLPC_3ANT_OS_\(vendor)_20251203.\(ext)")) }
     }
     let wifiFiles = try J773gFirmwareCollectors.wifi(wifi), btFiles = try J773gFirmwareCollectors.bluetooth(bluetooth)
-    #expect(Set(wifiFiles.map(\.name)) == Set(J773gFirmwareCollectors.wifiAliases.keys))
-    #expect(btFiles.count == 2 && btFiles.allSatisfy { String(decoding: $0.data, as: UTF8.self).hasPrefix("correct") })
+    let expectedWifi = Set(J773gFirmwareCollectors.wifiAliases.keys)
+        .union(J773gFirmwareCollectors.radio.wifiAliases.filter { fm.fileExists(atPath: wifi.appending($0.value).path) }.keys)
+    #expect(Set(wifiFiles.map(\.name)) == expectedWifi)
+    let btByName = Dictionary(uniqueKeysWithValues: btFiles.map { ($0.name, String(decoding: $0.data, as: UTF8.self)) })
+    #expect(btByName == [
+        "brcm/brcmbt4388c2-apple,sakhalin-a.bin": "amkorbin",
+        "brcm/brcmbt4388c2-apple,sakhalin-a.ptb": "amkorptb",
+        "brcm/brcmbt4388c2-apple,sakhalin-u.bin": "usibin",
+        "brcm/brcmbt4388c2-apple,sakhalin-u.ptb": "usiptb"
+    ])
     #expect(String(decoding: try #require(wifiFiles.first { $0.name.hasSuffix(".txt") }).data, as: UTF8.self).hasPrefix("boardrev=0x14\n"))
     let output = temp.url.appending("output"), package = try FirmwarePackage(output)
     try package.add(wifiFiles + btFiles)

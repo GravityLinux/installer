@@ -131,20 +131,18 @@ struct J700Firmware: BoardFirmwareLoading {
         }
     }
     func collect(_ context: FirmwareCollectionContext, into package: FirmwarePackage, events: EventSink) throws -> [FirmwareArchiveSource] {
+        events(InstallEvent(.boardFirmware))
         let saved = context.raw.appending("neo-board-data")
-        events(InstallEvent(.wifi, help: "Collecting the j700 MT7932 firmware and validating this radio’s factory calibration."))
         try package.add(J700FirmwareCollectors.wifi(context.recovery.appending(J700FirmwareCollectors.wifiDirectory)))
         let factoryRecord = try factory(), address = try RadioCalibration.address(in: context.deviceTree, property: "mac-address-wifi0")
         let calibration = try J700FactoryCalibration.generate(factory: factoryRecord.1, address: address)
         try package.add(calibration)
         for file in calibration { try write(file.data, to: saved.appending(file.name)) }
         try write(factoryRecord.1, to: saved.appending("factory/" + factoryRecord.0.lastPathComponent))
-        events(InstallEvent(.bluetooth, help: "Collecting the j700 MT793B B1 production firmware."))
         let bluetooth = try J700FirmwareCollectors.bluetooth(Data(contentsOf: context.recovery.appending(J700FirmwareCollectors.bluetoothSource)))
         try package.add(bluetooth); try write(bluetooth.data, to: saved.appending(bluetooth.name))
-        events(InstallEvent(.boardFirmware, help: "Extracting the IMX558 camera setfile and saving j700 audio tuning data."))
         _ = try camera.collect(from: host, raw: context.raw, into: package)
-        events(InstallEvent(.multitouch)); try package.add(Multitouch.files(context.fud, requireTrackpadFor: "j700"))
+        try package.add(Multitouch.files(context.fud, requireTrackpadFor: "j700"))
         try saveAudio(from: host.appending("System/Library/Audio/Tunings/AID44"), to: saved.appending("audio/AID44"))
         let metadata: [String: Any] = ["version": 1, "board": "j700", "wifi_address": address, "calibration_generated_locally": true,
             "factory_sha256": factoryRecord.1.sha256, "camera_sha256": J700FirmwareCollectors.cameraSetfile.sha256,
@@ -155,6 +153,7 @@ struct J700Firmware: BoardFirmwareLoading {
                 FirmwareArchiveSource(source: saved, name: "neo-board-data")]
     }
     func rebuild(_ context: FirmwareRebuildContext, into package: FirmwarePackage, events: EventSink) throws {
+        events(InstallEvent(.boardFirmware))
         let saved = context.raw.appending("neo-board-data")
         let metadata = dict(try JSONSerialization.jsonObject(with: Data(contentsOf: saved.appending("metadata.json"))))
         try require(int(metadata["version"]) == 1 && string(metadata["board"]) == "j700", "Invalid saved j700 firmware metadata")

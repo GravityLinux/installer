@@ -36,7 +36,7 @@ public enum InstallStep: String, Codable, CaseIterable, Sendable {
         case .bluetooth: return "Collecting Bluetooth firmware"
         case .multitouch: return "Collecting multitouch firmware"
         case .kernel: return "Collecting USB controller firmware"
-        case .boardFirmware: return "Collecting board firmware"
+        case .boardFirmware: return "Collecting firmware"
         case .firmwareArchive: return "Saving firmware for future updates"
         case .systemImage: return "Writing the Linux system image"
         case .systemFiles: return "Copying system files"
@@ -66,7 +66,7 @@ public enum InstallStep: String, Codable, CaseIterable, Sendable {
         case .validateRecovery: return "Recovery and the firmware required by this board are checked before any partition changes."
         case .decodeRecovery: return "macOS is decoding the Apple recovery image. This needs at least 4 GiB of temporary free space."
         case .verifyRecovery: return "Checking the qualified recovery SHA-256 pins and Apple disk image checksums."
-        case .resize: return "Apple’s APFS tool is shrinking macOS. Your Mac may briefly stop responding; let it finish."
+        case .resize: return "Apple’s APFS tool is shrinking macOS. This may take a long while and your Mac may briefly stop responding; let it finish."
         case .createStub, .volumes: return "Creating a separate Apple boot environment for Gravity Linux. Keep your Mac connected to power."
         case .systemVolume, .dataVolume: return "These small APFS volumes let Apple’s startup system recognize Gravity Linux."
         case .preboot, .bootability, .restoreFirmware: return "Copying the boot files for this exact Mac and Apple restore build."
@@ -80,7 +80,7 @@ public enum InstallStep: String, Codable, CaseIterable, Sendable {
         case .bluetooth: return "Collecting the Bluetooth firmware and configuration required by this board."
         case .multitouch: return "Converting any multitouch firmware provided by the selected restore identity."
         case .kernel: return "Extracting this board’s required firmware from Apple’s kernel cache."
-        case .boardFirmware: return "Collecting the firmware required by this board."
+        case .boardFirmware: return "Collecting Wi-Fi, Bluetooth, multitouch, camera, USB, and calibration firmware for this Mac."
         case .firmwareArchive: return "Saving the original firmware and calibration so future updates can rebuild the same package."
         case .systemImage: return "Writing the selected image to its Linux partition and checking its archive CRC."
         case .systemFiles: return "Copying boot and system files. Keep your Mac plugged in and awake."
@@ -92,7 +92,7 @@ public enum InstallStep: String, Codable, CaseIterable, Sendable {
         case .check1TR: return "Finalization requires One True Recovery and the recovery environment paired with this installation."
         case .externalPreboot: return "Copying the matching administrator records for Apple’s external-volume boot registration."
         case .securityPolicy: return "This startup policy applies to Gravity Linux’s volume group. macOS keeps its own security policy."
-        case .registerBoot: return "Registering m1n1 with Apple’s boot system using the existing entry point and address parameters."
+        case .registerBoot: return "Registering Graviton with Apple’s boot system using the existing entry point and address parameters."
         case .finish: return "Restoring the startup volume’s final markers. Don’t shut down until this finishes."
         case .complete: return "Restart to use Gravity Linux. Hold the power button at startup to choose macOS."
         case .repair: return "Refreshing startup authentication while preserving the Linux files and settings."
@@ -423,7 +423,6 @@ public struct DeveloperOptions: Equatable, Sendable {
     public var experimentalImages: Bool { ["experimental", "nightly"].contains(releaseChannel) }
     public var bypassImageChecks = false
     public var allowUnsupportedMacs = false
-    public var verboseLogging = true
     public var keepDownloads = false
     public init() {}
     public func sources(defaultCatalog: URL, defaultRepository: URL) throws -> (catalog: URL, repository: URL) {
@@ -438,8 +437,7 @@ public struct DeveloperOptions: Equatable, Sendable {
     }
 }
 public enum GuideLinks {
-    // Publishing these two pages is the only documentation hosting requirement.
-    public static let recovery = URL(string: "https://gravitylinux.org/finish")!
+    public static let recovery = URL(string: "https://support.apple.com/en-us/102518")!
     public static let safety = URL(string: "https://gravitylinux.org/docs/installer-safety")!
 }
 public struct PartitionTemplate: Codable, Sendable {

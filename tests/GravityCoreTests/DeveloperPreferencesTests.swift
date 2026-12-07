@@ -11,7 +11,7 @@ import Testing
     var options = DeveloperOptions()
     options.customCDN = "https://cdn.example.test/testing"
     options.releaseChannel = "nightly"; options.bypassImageChecks = true
-    options.allowUnsupportedMacs = true; options.verboseLogging = false; options.keepDownloads = true
+    options.allowUnsupportedMacs = true; options.keepDownloads = true
     var saved = DeveloperPreferences(enabled: true, options: options)
     saved.save(to: defaults)
     let reopened = try #require(UserDefaults(suiteName: suite))
@@ -19,7 +19,7 @@ import Testing
     saved.enabled = false; saved.save(to: defaults)
     let disabled = DeveloperPreferences.load(from: reopened)
     #expect(!disabled.enabled && disabled.options == options)
-    #expect(defaults.dictionary(forKey: DeveloperPreferences.key)?.count == 8)
+    #expect(defaults.dictionary(forKey: DeveloperPreferences.key)?.count == 7)
 }
 
 @Test func absentInvalidAndOlderDeveloperPreferencesUseSafeDefaults() throws {

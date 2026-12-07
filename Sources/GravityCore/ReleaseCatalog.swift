@@ -73,9 +73,15 @@ public enum ReleaseCatalog {
         try require(!data.isEmpty && data.count <= 8_000_000, "Invalid installation image metadata size")
         return data
     }
-    static func candidates(_ data: Data, board: BoardProfile, developer: Bool, repository: URL, experimental: Bool = false) throws -> [String: SoftwareTemplate] {
+    static func candidates(_ data: Data, board: BoardProfile, developer: Bool, repository: URL, experimental: Bool = false, source: URL? = nil) throws -> [String: SoftwareTemplate] {
         try validateSource(repository)
-        let document = try JSONDecoder().decode(Document.self, from: data)
+        let document: Document
+        do {
+            document = try JSONDecoder().decode(Document.self, from: data)
+        } catch {
+            let location = source.map { " from \($0.absoluteString)" } ?? ""
+            throw InstallerError("Failed to parse installation catalog JSON\(location) (expected installer_data.json): \(error.localizedDescription)")
+        }
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         var result: [String: SoftwareTemplate] = [:]
         for template in document.os_list where template.experimental == experimental && template.supports(board) && (!template.expert || developer) {

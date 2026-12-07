@@ -20,6 +20,11 @@ public struct LaunchOptions: Sendable {
     public var installerBase: URL?
     public var latestURL: URL?
     public var forceDeployment = false
+    public var noAutoUpdate = false
+    public var waitPID: pid_t?
+    public var cleanupDirectory: URL?
+    public var relaunchGUI = false
+    public var relaunchArguments: [String] = []
     private var catalogOverridden = false
     private var repositoryOverridden = false
 
@@ -78,14 +83,14 @@ public struct LaunchOptions: Sendable {
             if let url = distribution.repositoryURL { configuration.repositoryURL = url }
         }
         let isRootAPI = effectiveUID == 0 && arguments.contains("--api")
-        // Demo, preview, and root --api workers must not load or inherit root's preferences.
-        if !configuration.demo && !arguments.contains(where: { ["--demo", "--render-preview", "--check-window-close"].contains($0) }) {
+        // Demo, preview, TUI, and root --api workers must not load saved GUI preferences.
+        if !configuration.demo && !arguments.contains(where: { ["--tui", "--demo", "--render-preview", "--check-window-close"].contains($0) }) {
             if let saved = preferences ?? (isRootAPI ? nil : DeveloperPreferences.load()) {
                 configuration.developer = saved.enabled
                 configuration.developerOptions = saved.options
             }
         }
-        var explicitExperimentalBoards: Bool? = nil
+        let isAPIMode = arguments.contains("--api")
         var i = 0
         func value() throws -> String {
             i += 1
@@ -101,7 +106,7 @@ public struct LaunchOptions: Sendable {
             case "--demo": configuration.demo = true
             case "--developer":
                 configuration.developer = true
-                if explicitExperimentalBoards == nil {
+                if !isAPIMode {
                     configuration.developerOptions.allowUnsupportedMacs = true
                 }
             case "--no-developer": configuration.developer = false
@@ -112,17 +117,10 @@ public struct LaunchOptions: Sendable {
                 }
                 configuration.developerOptions.releaseChannel = channel
             case "--allow-experimental-boards":
-                explicitExperimentalBoards = true
                 configuration.developerOptions.allowUnsupportedMacs = true
-            case "--no-experimental-boards":
-                explicitExperimentalBoards = false
-                configuration.developerOptions.allowUnsupportedMacs = false
             case "--bypass-image-checks": configuration.developerOptions.bypassImageChecks = true
-            case "--verify-image-checks": configuration.developerOptions.bypassImageChecks = false
             case "--keep-downloads": configuration.developerOptions.keepDownloads = true
             case "--discard-downloads": configuration.developerOptions.keepDownloads = false
-            case "--verbose-logging": configuration.developerOptions.verboseLogging = true
-            case "--quiet-logging": configuration.developerOptions.verboseLogging = false
             case "--resources": configuration.resourceDirectory = URL(fileURLWithPath: try value()).standardizedFileURL
             case "--catalog", "--repository":
                 let option = arguments[i], path = try value()
@@ -153,6 +151,14 @@ public struct LaunchOptions: Sendable {
             case "--latest-url":
                 latestURL = try Self.parseWebEndpointURL(try value(), option: "--latest-url")
             case "--force-deploy": forceDeployment = true
+            case "--no-auto-update": noAutoUpdate = true
+            case "--wait-pid":
+                let raw = try value()
+                guard let parsed = pid_t(raw), parsed > 1 else { throw InstallerError("Invalid PID for --wait-pid: \(raw)") }
+                waitPID = parsed
+            case "--cleanup-dir": cleanupDirectory = URL(fileURLWithPath: try value()).standardizedFileURL
+            case "--relaunch-gui": relaunchGUI = true
+            case "--relaunch-arg": relaunchArguments.append(try value())
             case "--help", "-h": help = true
             default:
                 let arg = arguments[i]
@@ -176,6 +182,9 @@ public struct LaunchOptions: Sendable {
             throw InstallerError("--handoff-bundle cannot be combined with another operation")
         }
         if firmwareBoardID != nil && firmware == nil { throw InstallerError("--board selects a firmware archive profile and requires --fwextract") }
+        if deploymentPath == nil && (waitPID != nil || cleanupDirectory != nil || relaunchGUI || !relaunchArguments.isEmpty) {
+            throw InstallerError("Update handoff options require --deploy-app")
+        }
         _ = try resolvedConfiguration()
     }
 

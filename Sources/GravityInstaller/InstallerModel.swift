@@ -3,11 +3,12 @@ import SwiftUI
 import AppKit
 import GravityCore
 
-enum Screen: Int { case checking = -1, welcome, storage, software, review, installing, restart, finalize, complete, existing, failure, removed, unsupported }
+enum Screen: Int { case checkingUpdates = -2, checking = -1, welcome, storage, software, review, installing, restart, finalize, complete, existing, failure, removed, unsupported }
 enum FailureOperation: Sendable { case inspect, install, repair, upgrade, uninstall, stage2 }
 
 @MainActor final class InstallerModel: ObservableObject {
     @Published var screen: Screen = .checking
+    @Published var updateStatusTitle = "Checking for Updates"
     @Published var inspection: Inspection?
     @Published var plan: InstallPlan?
     @Published var maintenance: MaintenancePlan?
@@ -41,6 +42,8 @@ enum FailureOperation: Sendable { case inspect, install, repair, upgrade, uninst
     var lastOperationTitle: String?
     var lastOperationDetail: String?
     private var initialConfigurationError: String?
+    private var hasCheckedForUpdates = false
+    var autoUpdateHandler: (@MainActor (InstallerModel) async -> Bool)?
 
     init(launch: LaunchOptions? = nil) {
         if let resolved = launch ?? Launcher.initialLaunchOptions {
@@ -55,6 +58,9 @@ enum FailureOperation: Sendable { case inspect, install, repair, upgrade, uninst
         }
         developer = self.launch.configuration.developer
         developerOptions = self.launch.configuration.developerOptions
+        if InstallerUpdater.shouldAutoUpdate(options: self.launch) {
+            screen = .checkingUpdates
+        }
         createEngine()
     }
 
@@ -143,10 +149,23 @@ enum FailureOperation: Sendable { case inspect, install, repair, upgrade, uninst
         if let initialConfigurationError {
             self.error = initialConfigurationError; screen = .failure; return
         }
-        busy = true; screen = .checking; error = nil; softwareLoadError = nil; supportIssue = nil
+        busy = true; error = nil; softwareLoadError = nil; supportIssue = nil
         inspection = nil; stage2 = nil; plan = nil; maintenance = nil
         failureTitle = "Couldn’t check this Mac"; failureOperation = .inspect; changesMayHaveStarted = false
         defer { busy = false }
+        if !hasCheckedForUpdates && (autoUpdateHandler != nil || InstallerUpdater.shouldAutoUpdate(options: launch)) {
+            hasCheckedForUpdates = true
+            screen = .checkingUpdates
+            updateStatusTitle = "Checking for Updates"
+            let updating: Bool
+            if let handler = autoUpdateHandler {
+                updating = await handler(self)
+            } else {
+                updating = await performAutomaticUpdate()
+            }
+            if updating { return }
+        }
+        screen = .checking
         do {
             _ = try await engine.checkBoardSupport()
             if launch.configuration.stage2URL != nil {
@@ -265,6 +284,26 @@ enum FailureOperation: Sendable { case inspect, install, repair, upgrade, uninst
             if launch.configuration.demo { error = "Demo: a real installation would \(restart ? "restart" : "shut down") now." }
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+
+    private func performAutomaticUpdate() async -> Bool {
+        guard let distribution = InstallerUpdater.installedDistribution(),
+              InstallerUpdater.canUpdateInPlace(destination: URL(fileURLWithPath: distribution.installationPath)) else {
+            return false
+        }
+        do {
+            let result = try await InstallerUpdater.check(distribution: distribution)
+            guard case let .available(manifest) = result else { return false }
+            updateStatusTitle = "Updating Installer"
+            let prepared = try await InstallerUpdater.prepareUpdate(manifest: manifest, distribution: distribution)
+            let userArgs = InstallerUpdater.relaunchArgumentsPreservingUserFlags(Array(CommandLine.arguments.dropFirst()))
+            try InstallerUpdater.launchDetachedGUIUpdate(prepared: prepared, relaunchArguments: userArgs)
+            Launcher.releaseApplicationLock()
+            exit(0)
+        } catch {
+            FileHandle.standardError.write(Data(("Auto-update skipped: \(error.localizedDescription)\n").utf8))
+            return false
         }
     }
 }

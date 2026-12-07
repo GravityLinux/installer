@@ -1,0 +1,56 @@
+name: Publish native installer release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - name: Test Swift installer
+        run: ./test.sh
+      - name: Build release archive
+        run: ./build.sh
+      - name: Verify release outputs
+        run: |
+          version=$(cat releases/latest)
+          test -s "releases/installer-$version.tar.gz"
+          test -s "releases/installer-$version.tar.gz.sha256"
+          test -s releases/latest.json
+          test -s releases/index.sh
+          (cd releases && /usr/bin/shasum -a 256 -c "installer-$version.tar.gz.sha256")
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag=${GITHUB_REF_NAME}
+          version=$(cat releases/latest)
+          if [ "$version" != "$tag" ]; then
+            echo "Built release identifier '$version' does not match tag '$tag'." >&2
+            exit 1
+          fi
+          assets=(
+            "releases/installer-$version.tar.gz"
+            "releases/installer-$version.tar.gz.sha256"
+            "releases/latest"
+            "releases/latest.json"
+            "releases/index.sh"
+          )
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${assets[@]}" --clobber
+          else
+            gh release create "$tag" "${assets[@]}" \
+              --title "Gravity Installer $tag" \
+              --generate-notes
+          fi

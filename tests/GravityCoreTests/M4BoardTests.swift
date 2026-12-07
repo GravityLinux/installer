@@ -37,12 +37,26 @@ private func m4TestProfile(_ original: BoardProfile, firmware: any BoardFirmware
 
 @Test func m4FamilyMatchesExactProductsAndLeavesBothIMacsUnsupported() throws {
     let registry = BoardRegistry.builtIn
+    let standardBoards: Set<String> = ["j616c", "j700", "j713", "j773g"]
     #expect(Set(registry.profiles.map(\.id)) == Set(m4Identities.map(\.board) + ["j700"]))
+    #expect(Set(registry.availableProfiles().map(\.id)) == standardBoards)
+    #expect(Set(registry.availableProfiles(developer: true).map(\.id)) == Set(m4Identities.map(\.board) + ["j700"]))
     for identity in m4Identities {
-        let profile = try registry.resolve(identity.hardware)
+        let isStandard = standardBoards.contains(identity.board)
+        if !isStandard {
+            do {
+                _ = try registry.resolve(identity.hardware)
+                Issue.record("Untested board \(identity.board) resolved without developer mode")
+            } catch let error as BoardSupportError {
+                #expect(error.reason == .developerRequired && error.productNumber == identity.board)
+                #expect(error.supportedBoards == standardBoards.sorted())
+            }
+        }
+        let profile = try registry.resolve(identity.hardware, developer: !isStandard)
         #expect(profile.id == identity.board && profile.firmwareMachine == identity.board)
         #expect(profile.minimumSystemFirmware == "26.6.2")
-        #expect(profile.presentation.status == (["j773g", "j616c"].contains(identity.board) ? "Alpha" : "Untested"))
+        #expect(profile.availability == (isStandard ? .standard : .developer))
+        #expect(profile.presentation.status == (isStandard ? "Alpha" : "Untested"))
         #expect(profile.acceptsUnscopedImages == (identity.board == "j773g"))
         #expect(throws: BoardSupportError.self) {
             try registry.resolve(HardwareIdentity(deviceClass: identity.board + "ap", chipID: 0x8140, boardID: identity.boardID), developer: true)
@@ -80,7 +94,7 @@ private func syntheticM4Camera(_ pin: ISPSetfile) -> (ISPSetfile, Data) {
 @Test(arguments: m4Identities.filter { !["j713", "j773g"].contains($0.board) }.map(\.board))
 func m4BoardFirmwareArchiveRoundTrips(boardID: String) throws {
     let identity = try #require(m4Identities.first { $0.board == boardID })
-    let original = try BoardRegistry.builtIn.profile(id: boardID)
+    let original = try BoardRegistry.builtIn.profile(id: boardID, developer: true)
     var loader = try #require(original.firmware as? M4Firmware)
     let temporary = try TemporaryDirectory()
     let root = ProcessInfo.processInfo.environment["GRAVITY_FIRMWARE_COMPAT_FIXTURES"]
@@ -136,7 +150,7 @@ func m4BoardFirmwareArchiveRoundTrips(boardID: String) throws {
     if fm.fileExists(atPath: loader.host.path) { try fm.removeItem(at: loader.host) }
     let rebuilt = root.appending("rebuilt")
     try FirmwarePipeline.rebuild(source: source, destination: rebuilt, resources: root, boardID: boardID,
-        registry: BoardRegistry(profiles: [profile]), commands: SystemCommands(), events: { _ in })
+        registry: BoardRegistry(profiles: [profile]), developer: true, commands: SystemCommands(), events: { _ in })
     for name in ["firmware.tar", "firmware.cpio", "manifest.txt"] {
         #expect(try Data(contentsOf: root.appending("expected/" + name)) == Data(contentsOf: rebuilt.appending(name)))
     }
@@ -158,7 +172,7 @@ func m4BoardFirmwareArchiveRoundTrips(boardID: String) throws {
 func m4RealIPSWCollectionsRebuildIdentically(boardID: String) throws {
     let env = ProcessInfo.processInfo.environment, temporary = try TemporaryDirectory()
     let identity = try #require(m4Identities.first { $0.board == boardID })
-    let original = try BoardRegistry.builtIn.resolve(identity.hardware)
+    let original = try BoardRegistry.builtIn.resolve(identity.hardware, developer: true)
     let archive = try ZIPArchive(URL(fileURLWithPath: try #require(env["GRAVITY_M4_IPSW"])))
     let manifest = try plist(archive.data("BuildManifest.plist"))
     let build = try original.restore.selectIdentity(in: manifest, hardware: identity.hardware)
@@ -195,7 +209,7 @@ func m4RealIPSWCollectionsRebuildIdentically(boardID: String) throws {
     try FirmwarePipeline.collect(board: profile, hardware: identity.hardware, context: context,
         destination: output, archive: source.appending("all_firmware.tar.gz"), commands: SystemCommands(), events: { _ in })
     try FirmwarePipeline.rebuild(source: source, destination: rebuilt, resources: temporary.url, boardID: boardID,
-        registry: BoardRegistry(profiles: [profile]), commands: SystemCommands(), events: { _ in })
+        registry: BoardRegistry(profiles: [profile]), developer: true, commands: SystemCommands(), events: { _ in })
     for name in ["firmware.tar", "firmware.cpio", "manifest.txt"] {
         #expect(try Data(contentsOf: output.appending(name)) == Data(contentsOf: rebuilt.appending(name)))
     }

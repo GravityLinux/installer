@@ -184,7 +184,7 @@ struct J773gFirmware: BoardFirmwareLoading {
         }
     }
     func collect(_ context: FirmwareCollectionContext, into package: FirmwarePackage, events: EventSink) throws -> [FirmwareArchiveSource] {
-        events(InstallEvent(.calibration))
+        events(InstallEvent(.boardFirmware))
         var calibrations: [RadioCalibration] = []
         for kind in RadioKind.allCases {
             if let calibration = try RadioCalibration.collect(kind, factory: factory, tree: context.deviceTree) {
@@ -193,16 +193,13 @@ struct J773gFirmware: BoardFirmwareLoading {
         }
         try mkdir(context.raw.appending("apple"))
         let wifi = try J773gFirmwareCollectors.wifiSource(context.recovery)
-        events(InstallEvent(.wifi, help: "Collecting the Sakhalin firmware, signature, NVRAM, and regulatory data required by the M4 Mac mini."))
         try package.add(J773gFirmwareCollectors.wifi(wifi))
-        events(InstallEvent(.bluetooth, help: "Collecting the matching BCM4388C2 Sakhalin AMKOR firmware and patch table."))
         try package.add(J773gFirmwareCollectors.bluetooth(context.recovery.appending("usr/share/firmware/bluetooth")))
         // Keep package ordering identical to both archive rebuilds and the
         // Linux consumer, including manifest hardlink targets.
         try package.add(calibrations.map(\.file))
-        events(InstallEvent(.multitouch)); try package.add(Multitouch.files(context.fud))
+        try package.add(Multitouch.files(context.fud))
         guard let kernel = context.kernel else { throw InstallerError("Missing kernel cache for ASMedia firmware") }
-        events(InstallEvent(.kernel, help: "Extracting the ASMedia USB firmware from Apple’s kernel cache."))
         try package.add(J773gFirmwareCollectors.kernel(kernel))
         // This release has no M4 ISP/ALS collector or bundled AVD firmware.
         return [FirmwareArchiveSource(source: context.recovery.appending("usr/share/firmware"), name: "firmware"),
@@ -210,12 +207,13 @@ struct J773gFirmware: BoardFirmwareLoading {
                 FirmwareArchiveSource(source: context.raw.appending("apple"), name: "apple")]
     }
     func rebuild(_ context: FirmwareRebuildContext, into package: FirmwarePackage, events: EventSink) throws {
+        events(InstallEvent(.boardFirmware))
         let wifi = context.raw.appending("apple_bcmwlan_firmware")
-        events(InstallEvent(.wifi)); try package.add(J773gFirmwareCollectors.wifi(fm.fileExists(atPath: wifi.path) ? wifi : context.raw.appending("firmware/wifi")))
-        events(InstallEvent(.bluetooth)); try package.add(J773gFirmwareCollectors.bluetooth(context.raw.appending("firmware/bluetooth")))
+        try package.add(J773gFirmwareCollectors.wifi(fm.fileExists(atPath: wifi.path) ? wifi : context.raw.appending("firmware/wifi")))
+        try package.add(J773gFirmwareCollectors.bluetooth(context.raw.appending("firmware/bluetooth")))
         for kind in RadioKind.allCases { if let calibration = try RadioCalibration.fromArchive(kind, root: context.raw) { try package.add(calibration.file) } }
         try package.add(Multitouch.files(context.raw.appending("fud_firmware")))
         guard let kernel = try fm.contentsOfDirectory(at: context.installerData, includingPropertiesForKeys: nil).first(where: { $0.lastPathComponent.hasPrefix("kernelcache") }) else { throw InstallerError("Missing saved kernel cache") }
-        events(InstallEvent(.kernel)); try package.add(J773gFirmwareCollectors.kernel(kernel))
+        try package.add(J773gFirmwareCollectors.kernel(kernel))
     }
 }

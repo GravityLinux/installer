@@ -77,7 +77,7 @@ private final class EngineState: @unchecked Sendable {
         self.commands = commands
         self.boards = boards
         self.powerStatus = powerStatus
-        let log = InstallationLog(enabled: !configuration.demo && geteuid() == 0, verbose: !configuration.developer || configuration.developerOptions.verboseLogging)
+        let log = InstallationLog(enabled: !configuration.demo && geteuid() == 0)
         self.log = log
         self.events = { event in log.append(event); events(event) }
     }
@@ -143,7 +143,8 @@ private final class EngineState: @unchecked Sendable {
             board: board,
             developer: configuration.developer,
             repository: configuration.repositoryURL,
-            experimental: configuration.experimentalImages
+            experimental: configuration.experimentalImages,
+            source: configuration.catalogURL
         )
         if configuration.developer && board.installationModes.contains(.bootloader) {
             templates[board.id + ":local:bootloader"] = .bootloaderOnly(bootObject: board.boot.stage1)
@@ -472,10 +473,8 @@ private final class EngineState: @unchecked Sendable {
             var after = selected.name
             if let macOSBytes = target.resizedMacOSBytes(for: plan.selection.bytes) {
                 didBeginMutation = true
-                events(InstallEvent(.resize, fraction: 0.02, detail: "Starting APFS resize"))
-                try fresh.disk.resizeContainer(selected.name, to: macOSBytes) { fraction, detail in
-                    self.events(InstallEvent(.resize, fraction: fraction, detail: detail))
-                }
+                events(InstallEvent(.resize))
+                try fresh.disk.resizeContainer(selected.name, to: macOSBytes)
                 try fresh.disk.refresh()
                 guard let free = try fresh.disk.partitions(fresh.name).first(where: { $0.free && $0.name == selected.name }) else { throw InstallerError("Resize completed but no adjacent free space was found; check the disk before continuing") }
                 let alignmentTolerance: Int64 = 16 * 1024 * 1024
@@ -692,7 +691,7 @@ private final class EngineState: @unchecked Sendable {
         case .uninstall:
             changes = ["Permanently delete \(os.label), including its Linux files and settings", "Restore macOS as the default startup volume", "Return adjacent free space to \(scan.current.label)"]
         case .upgrade:
-            changes = ["Refresh machine-owner authentication for \(os.label)", "Replace m1n1 stage 1, preserving its boot variables", "Select \(os.label) for startup and finish in paired recovery"]
+            changes = ["Refresh machine-owner authentication for \(os.label)", "Replace Graviton stage 1, preserving its boot variables", "Select \(os.label) for startup and finish in paired recovery"]
         case .repair:
             changes = ["Refresh machine-owner authentication for \(os.label)", "Keep the existing boot object and Linux files", "Select \(os.label) for startup and finish in paired recovery"]
         }
@@ -832,6 +831,7 @@ private final class EngineState: @unchecked Sendable {
             if fm.fileExists(atPath: stage2App.appending("Contents/Info.plist").path) {
                 try Stage2Launcher.configure(app: stage2App, record: record, board: scan.board)
             }
+            try Stage2Launcher.refreshPhysicalMedia(systemVolume: systemVolume)
             try prepareBoot(os, credentials: credentials, recovery: scan.system.bootMode.contains("recoveryOS"))
             events(InstallEvent(.restart))
         } catch {

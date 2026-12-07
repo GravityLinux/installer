@@ -185,12 +185,9 @@ private final class PrivilegedProcess: @unchecked Sendable {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
         var arguments = ["-S", "-k", "-p", "", "--", executablePath, "--api", "--resources", configuration.resourceDirectory.path]
         arguments.append(configuration.developer ? "--developer" : "--no-developer")
-        arguments += [
-            configuration.developerOptions.allowUnsupportedMacs ? "--allow-experimental-boards" : "--no-experimental-boards",
-            configuration.bypassImageChecks ? "--bypass-image-checks" : "--verify-image-checks",
-            configuration.developerOptions.keepDownloads ? "--keep-downloads" : "--discard-downloads",
-            configuration.developerOptions.verboseLogging ? "--verbose-logging" : "--quiet-logging"
-        ]
+        if configuration.developerOptions.allowUnsupportedMacs { arguments.append("--allow-experimental-boards") }
+        if configuration.bypassImageChecks { arguments.append("--bypass-image-checks") }
+        arguments.append(configuration.developerOptions.keepDownloads ? "--keep-downloads" : "--discard-downloads")
         arguments += [
             "--image-channel", configuration.developerOptions.releaseChannel,
             "--catalog", configuration.catalogURL.absoluteString,

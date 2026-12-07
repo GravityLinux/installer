@@ -48,7 +48,6 @@ import GravityCore
                             VStack(alignment: .leading, spacing: 14) {
                                 option("Bypass installer data checks", "Skips Linux image checksum verification. Use only with builds you trust.", value: $draft.options.bypassImageChecks, warning: true)
                                 option("Allow unsupported Macs", "Install on hardware still marked WIP.", value: $draft.options.allowUnsupportedMacs)
-                                option("Verbose logging", "Save a detailed log you can attach to bug reports.", value: $draft.options.verboseLogging)
                                 option("Keep downloaded files", "Reuse them next time instead of downloading again.", value: $draft.options.keepDownloads)
                             }
                             Text("Tethered boot is now listed on the Software screen.").font(InstallerTheme.font(12)).padding(.vertical, 10).padding(.horizontal, 12)

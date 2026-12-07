@@ -166,7 +166,8 @@ final class StubInstaller {
         try APFSCompression.compress(source: recoveryImage.url, destination: base, crc: recoveryImage.crc, events: events)
         try writePlist(sysver, cs.appending("SystemVersion.plist")); installerData.append((cs.appending("SystemVersion.plist"), "SystemVersion.plist"))
         // App selection automatically enters stage2 whenever this record is present.
-        try writePlist(["AppName": "Finish Installation.app", "ProductBuildVersion": "00A191", "ProductVersion": "12.1"], systemVolume.appending(".IAPhysicalMedia"))
+        // Match the stub's SystemVersion so macOS Recovery's minimum OS version check passes.
+        try writePlist(Stage2Launcher.physicalMediaPlist(systemVersion: sysver), systemVolume.appending(".IAPhysicalMedia"))
         return os
     }
     func copyAdministrators(from current: InstalledOS, to target: InstalledOS) throws {

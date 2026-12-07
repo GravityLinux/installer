@@ -5,11 +5,14 @@ import GravityCore
 @testable import GravityInstaller
 
 @Test func launchOptionsFixesFlagOrderURLValidationAndRootAPIPreferences() throws {
-    // M7: --no-experimental-boards followed by --developer must keep allowUnsupportedMacs false.
-    let order1 = try LaunchOptions(["--no-experimental-boards", "--developer"], preferences: DeveloperPreferences()).resolvedConfiguration()
-    #expect(order1.developer && !order1.developerOptions.allowUnsupportedMacs)
-    let order2 = try LaunchOptions(["--developer", "--no-experimental-boards"], preferences: DeveloperPreferences()).resolvedConfiguration()
-    #expect(order2.developer && !order2.developerOptions.allowUnsupportedMacs)
+    // Removed default/logging flags are rejected cleanly; --api --developer keeps allowUnsupportedMacs false unless explicitly requested.
+    for removed in ["--no-experimental-boards", "--verify-image-checks", "--verbose-logging", "--quiet-logging"] {
+        #expect(throws: (any Error).self) { _ = try LaunchOptions([removed], preferences: DeveloperPreferences()) }
+    }
+    let apiDev = try LaunchOptions(["--api", "--developer"], preferences: DeveloperPreferences()).resolvedConfiguration()
+    #expect(apiDev.developer && !apiDev.developerOptions.allowUnsupportedMacs)
+    let apiDevBoards = try LaunchOptions(["--api", "--developer", "--allow-experimental-boards"], preferences: DeveloperPreferences()).resolvedConfiguration()
+    #expect(apiDevBoards.developer && apiDevBoards.developerOptions.allowUnsupportedMacs)
 
     // M7: malformed URLs fail cleanly during option parsing.
     #expect(throws: (any Error).self) { try LaunchOptions(["--installer-base", "not a url"]) }
@@ -194,4 +197,37 @@ import GravityCore
     // Bootloader step title does not expose m1n1.bin.
     #expect(InstallStep.stage1.title == "Downloading the startup bootloader")
     #expect(!InstallStep.stage1.title.contains("m1n1.bin"))
+}
+
+@Test @MainActor func startupChecksForUpdatesBeforeDeviceInspection() async throws {
+    let model = InstallerModel(launch: try LaunchOptions(["--demo"], preferences: DeveloperPreferences()))
+    var checkCount = 0
+    var observedScreen: Screen?
+    var observedTitle: String?
+    model.autoUpdateHandler = { current in
+        checkCount += 1
+        observedScreen = current.screen
+        observedTitle = current.updateStatusTitle
+        return false
+    }
+    await model.load()
+    #expect(checkCount == 1)
+    #expect(observedScreen == .checkingUpdates)
+    #expect(observedTitle == "Checking for Updates")
+    #expect(model.screen == .welcome)
+
+    // Subsequent reloads (e.g. toggling Developer Options) do not re-check for updates.
+    await model.load()
+    #expect(checkCount == 1)
+
+    // When an update is being applied and relaunched, load() stops before device inspection.
+    let updatingModel = InstallerModel(launch: try LaunchOptions(["--demo"], preferences: DeveloperPreferences()))
+    updatingModel.autoUpdateHandler = { current in
+        current.updateStatusTitle = "Updating Installer"
+        return true
+    }
+    await updatingModel.load()
+    #expect(updatingModel.screen == .checkingUpdates)
+    #expect(updatingModel.updateStatusTitle == "Updating Installer")
+    #expect(updatingModel.inspection == nil)
 }

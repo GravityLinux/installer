@@ -113,7 +113,7 @@ if true; then
         elif [ -w "$installer_bin_dir" ] || { [ ! -e "$installer_bin_dir" ] && [ -w "$(dirname "$installer_bin_dir")" ]; }; then
             mkdir -p "$installer_bin_dir"
             /usr/bin/install -m 0755 "$installer_cli_src" "$installer_bin_dir/gravity-installer"
-        elif [ "$installer_can_write" = 0 ]; then
+        else
             sudo mkdir -p "$installer_bin_dir"
             sudo /usr/bin/install -m 0755 "$installer_cli_src" "$installer_bin_dir/gravity-installer"
         fi

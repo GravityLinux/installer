@@ -70,4 +70,11 @@ private func candidates(_ entries: [[String: Any]], board: BoardProfile = J773g.
     #expect(throws: (any Error).self) { try ReleaseCatalog.packageURL("http://insecure.example/f.zip", repository: ReleaseCatalog.productionRepository) }
     #expect(throws: (any Error).self) { try candidates([image(package: "ftp://invalid.example/f.zip")]) }
     #expect(throws: (any Error).self) { try ReleaseCatalog.candidates(Data("{}".utf8), board: J773g.profile, developer: false, repository: ReleaseCatalog.productionRepository) }
+    do {
+        _ = try ReleaseCatalog.candidates(Data("<html>directory</html>".utf8), board: J773g.profile, developer: false, repository: ReleaseCatalog.productionRepository, source: URL(string: "https://cdn.example.test/")!)
+        Issue.record("Non-JSON catalog unexpectedly parsed")
+    } catch {
+        #expect(error.localizedDescription.contains("Failed to parse installation catalog JSON"))
+        #expect(error.localizedDescription.contains("https://cdn.example.test/"))
+    }
 }

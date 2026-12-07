@@ -136,24 +136,24 @@ enum APFSCompression {
 
 public enum BootObject {
     public static func build(_ data: Data, variables: [String], alignment: Int = 65536) throws -> Data {
-        try require(variables.allSatisfy { $0.canBeConverted(to: .ascii) && !$0.contains("\n") && !$0.contains("\0") }, "Invalid m1n1 variables")
+        try require(variables.allSatisfy { $0.canBeConverted(to: .ascii) && !$0.contains("\n") && !$0.contains("\0") }, "Invalid Graviton variables")
         var result = data + Data((variables.map { $0 + "\n" }.joined()).utf8) + Data(count: 4)
         try require(alignment > 0 && alignment <= 16 * 1024 * 1024 && alignment & (alignment - 1) == 0, "Invalid boot object alignment")
         result.pad(to: alignment); return result
     }
     public static func variables(_ data: Data) throws -> [String] {
         guard let marker = data.range(of: Data("STACKBOT".utf8), options: .backwards) else {
-            throw InstallerError("Could not read the installed m1n1 variables")
+            throw InstallerError("Could not read the installed Graviton variables")
         }
         var start = marker.upperBound
         let logoMagic = Data("m1n1_logo_256128".utf8)
         if data[start...].starts(with: logoMagic) {
             let logoSize = (256 * 256 + 128 * 128) * 4
-            try require(data.count - start > logoMagic.count + logoSize, "Truncated m1n1 boot logo or missing boot variables")
+            try require(data.count - start > logoMagic.count + logoSize, "Truncated Graviton boot logo or missing boot variables")
             start += logoMagic.count + logoSize
         }
         guard let end = data[start...].firstIndex(of: 0), let text = String(data: data.subdata(in: start..<end), encoding: .ascii) else {
-            throw InstallerError("Could not read the installed m1n1 variables")
+            throw InstallerError("Could not read the installed Graviton variables")
         }
         return text.components(separatedBy: "\n").filter { !$0.isEmpty }
     }

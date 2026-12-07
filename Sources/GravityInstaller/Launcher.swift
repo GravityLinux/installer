@@ -8,6 +8,14 @@ import GravityCore
     private static var applicationLock: InstallerApplicationLock?
     static var initialLaunchOptions: LaunchOptions?
 
+    static func releaseApplicationLock() {
+        applicationLock = nil
+    }
+
+    static func reacquireApplicationLock() {
+        applicationLock = try? InstallerApplicationLock.acquireForCurrentProcess()
+    }
+
     private static func presentStartupAlert(_ message: String) {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
@@ -28,9 +36,19 @@ import GravityCore
             initialLaunchOptions = options
             if options.version { print(InstallerBuildInfo.current.description); return }
             if let destination = options.deploymentPath {
+                defer {
+                    if let cleanup = options.cleanupDirectory {
+                        try? FileManager.default.removeItem(at: cleanup)
+                    }
+                }
                 guard let source = options.configuration.appBundle, let expectedRelease = options.expectedRelease,
                       let channel = options.updateChannel, let base = options.installerBase, let latest = options.latestURL else {
                     throw InstallerError("App deployment requires a packaged app, release ID, channel, and update endpoints")
+                }
+                if let waitPID = options.waitPID {
+                    guard InstallerUpdater.waitForProcessExit(pid: waitPID) else {
+                        throw InstallerError("Timed out waiting for Gravity Installer to quit before updating")
+                    }
                 }
                 let distribution = InstallerDistribution(
                     installationPath: destination.path,
@@ -47,7 +65,11 @@ import GravityCore
                     distribution: distribution,
                     force: options.forceDeployment
                 )
+                InstallerUpdater.refreshCLIWrapper(for: destination)
                 FileHandle.standardOutput.write(try JSONEncoder().encode(result) + Data([10]))
+                if options.relaunchGUI {
+                    try InstallerUpdater.relaunchInstalledGUI(app: destination, arguments: options.relaunchArguments)
+                }
                 return
             }
             if options.help { print(TerminalClient.formattedUsage()); return }

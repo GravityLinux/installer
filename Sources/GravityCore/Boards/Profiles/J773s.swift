@@ -11,5 +11,6 @@ enum J773s {
         presentation: BoardPresentation(marketingName: "Mac mini with M4 Pro", symbol: "macmini", status: "Untested",
             notes: "Untested on hardware.",
             powerButtonHelp: "On your Mac mini, the power button is on the bottom, near the back-left corner.",
-            postInstallNote: "Installation and hardware behavior have not been tested on this board."))
+            postInstallNote: "Installation and hardware behavior have not been tested on this board."),
+        availability: .developer)
 }

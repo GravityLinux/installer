@@ -20,6 +20,10 @@ printf '%s\n' "$version" > "$staging/version.tag"
 mkdir -p releases
 tar --no-mac-metadata --no-fflags --no-acls --no-xattrs -czf "releases/installer-$version.tar.gz" -C "$staging" .
 (cd releases && /usr/bin/shasum -a 256 "installer-$version.tar.gz" > "installer-$version.tar.gz.sha256")
+archive_sha256=$(awk '{print $1}' "releases/installer-$version.tar.gz.sha256")
 cp scripts/bootstrap.sh releases/bootstrap.sh
+cp scripts/bootstrap-prod.sh releases/index.sh
 printf '%s\n' "$version" > releases/latest
+printf '{"version":"%s","release":"%s","package":"installer-%s.tar.gz","sha256":"%s"}\n' \
+    "$installer_version" "$version" "$version" "$archive_sha256" > releases/latest.json
 echo "Built releases/installer-$version.tar.gz"

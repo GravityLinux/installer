@@ -8,13 +8,13 @@ private func savedDeveloperOptions() -> DeveloperPreferences {
     var options = DeveloperOptions()
     options.allowUnsupportedMacs = true; options.bypassImageChecks = true
     options.customCDN = "https://cdn.example.test/custom"; options.releaseChannel = "nightly"
-    options.keepDownloads = true; options.verboseLogging = false
+    options.keepDownloads = true
     return DeveloperPreferences(enabled: true, options: options)
 }
 
-@Test func everyClientRestoresSavedDeveloperOptionsAndSources() throws {
+@Test func guiAndAPIClientsRestoreSavedDeveloperOptionsWhileTUIIgnoresThem() throws {
     let saved = savedDeveloperOptions()
-    for arguments in [[], ["--tui"], ["--api"]] {
+    for arguments in [[], ["--api"]] {
         let launch = try LaunchOptions(arguments, preferences: saved)
         let config = try launch.resolvedConfiguration()
         #expect(config.developer && config.boardDeveloper && config.bypassImageChecks)
@@ -23,11 +23,15 @@ private func savedDeveloperOptions() -> DeveloperPreferences {
         #expect(config.catalogURL.absoluteString == "https://cdn.example.test/custom/installer/installer_data.json")
         #expect(config.repositoryURL.absoluteString == "https://cdn.example.test/custom")
     }
+    let tui = try LaunchOptions(["--tui"], preferences: saved).resolvedConfiguration()
+    #expect(!tui.developer && !tui.boardDeveloper && !tui.bypassImageChecks && !tui.experimentalImages && tui.downloadCache == nil)
+    #expect(tui.developerOptions == DeveloperOptions())
+    #expect(tui.catalogURL == ReleaseCatalog.productionURL && tui.repositoryURL == ReleaseCatalog.productionRepository)
 }
 
 @Test func explicitFlagsOverrideSavedSettingsWithoutChangingThem() throws {
     let saved = savedDeveloperOptions()
-    let disabled = try LaunchOptions(["--tui", "--no-developer", "--verify-image-checks", "--discard-downloads"], preferences: saved).resolvedConfiguration()
+    let disabled = try LaunchOptions(["--api", "--no-developer", "--discard-downloads"], preferences: saved).resolvedConfiguration()
     #expect(!disabled.developer && !disabled.experimentalImages && !disabled.boardDeveloper && !disabled.bypassImageChecks && disabled.downloadCache == nil)
     #expect(disabled.catalogURL == ReleaseCatalog.productionURL && disabled.repositoryURL == ReleaseCatalog.productionRepository)
     let explicitSources = try LaunchOptions(["--api", "--catalog", "https://explicit.test/data.json", "--repository", "https://explicit.test"], preferences: saved).resolvedConfiguration()

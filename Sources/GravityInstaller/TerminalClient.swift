@@ -171,6 +171,7 @@ enum TerminalClient {
       --api                                     JSON Lines API on stdin/stdout
       --inspect                                 Print machine inspection as JSON
       --demo                                    Preview the installer with no disk changes
+      --no-auto-update                          Skip automatic installer update check on launch
       --stage2 PATH                             Finalize installation in paired recovery (1TR)
       --version                                 Show installer version and build
       --help, -h                                Show this help message
@@ -179,13 +180,10 @@ enum TerminalClient {
       --developer, --no-developer               Enable or disable developer mode
       --image-channel stable|experimental       Select the OS image channel (with --developer)
       --allow-experimental-boards               Allow installing on experimental boards
-      --no-experimental-boards                  Restrict installation to supported boards
       --bypass-image-checks                     Skip OS image signature/checksum checks
-      --verify-image-checks                     Enforce OS image signature/checksum checks
       --catalog URL_OR_PATH                     Override the OS catalog JSON URL or path
       --repository URL_OR_PATH                  Override the OS/boot repository base URL or path
       --keep-downloads, --discard-downloads     Keep or remove downloaded temporary files
-      --verbose-logging, --quiet-logging        Enable or disable verbose installer logging
       --resources PATH                          Override the bundled Resources directory
       --handoff-bundle DEST [--ipsw URL_OR_PATH] Collect a board handoff bundle
       --fwextract SOURCE DEST [--board ID]      Rebuild saved firmware archive
@@ -337,13 +335,41 @@ enum TerminalClient {
             if try prompt("Restart now? y/N", style: style).lowercased() == "y" { try await session.powerOff(restart: true) }
             return
         }
+        if options.terminal && InstallerUpdater.shouldAutoUpdate(options: options),
+           let distribution = InstallerUpdater.installedDistribution() {
+            print("\(style.accent("→")) \(style.bold("Checking for updates..."))")
+            fflush(stdout)
+            do {
+                if case let .available(manifest) = try await InstallerUpdater.check(distribution: distribution) {
+                    let targetLabel = manifest.version ?? manifest.release
+                    print("\(style.accent("→")) \(style.bold("Updating Gravity Installer to \(targetLabel)..."))")
+                    fflush(stdout)
+                    let prepared = try await InstallerUpdater.prepareUpdate(manifest: manifest, distribution: distribution)
+                    Launcher.releaseApplicationLock()
+                    try InstallerUpdater.applySynchronously(prepared: prepared, allowSudo: true)
+                    let executable = URL(fileURLWithPath: distribution.installationPath)
+                        .appendingPathComponent("Contents/MacOS/gravity-installer").path
+                    let relaunchArgs = [executable, "--no-auto-update"] +
+                        InstallerUpdater.relaunchArgumentsPreservingUserFlags(Array(CommandLine.arguments.dropFirst()))
+                    var cArgs = relaunchArgs.map { strdup($0) }
+                    cArgs.append(nil)
+                    execv(executable, &cArgs)
+                    for ptr in cArgs { free(ptr) }
+                    throw InstallerError("Updated Gravity Installer, but failed to relaunch (\(errno))")
+                }
+            } catch {
+                Launcher.reacquireApplicationLock()
+                FileHandle.standardError.write(Data(("Auto-update skipped: \(error.localizedDescription)\n").utf8))
+            }
+        }
         let info = try await session.inspect()
         output.finishActiveLine()
         if options.inspect { output.printJSON(try output.value(info)); return }
-        let boardLabel = info.board?.productNumber ?? info.boardProfileID ?? info.model
+        let boardLabel = info.board?.displayTitle ?? info.boardProfileID ?? info.model
         print("\n\(style.accent("Install Gravity Linux")) \(style.dim("· \(boardLabel)"))\n")
         if let board = info.board {
-            print("\(style.warning(board.status)) \(style.dim("· \(board.notes)"))\n")
+            let notesSuffix = board.notes.isEmpty ? "" : " \(style.dim("· \(board.notes)"))"
+            print("\(style.warning(board.status))\(notesSuffix)\n")
         }
         if !info.existing.isEmpty {
             let os = try choose(info.existing, style: style, name: { $0.name })
@@ -404,7 +430,8 @@ enum TerminalClient {
           \(style.accent("1.")) Shut down and wait 20 seconds.
           \(style.accent("2.")) Hold your Mac’s power button continuously until “Loading startup options” appears.
           \(style.accent("3.")) Choose \(style.bold(name)), then Continue, and finalize with your macOS administrator login.
-        \(style.dim("Keep these steps on your phone: \(GuideLinks.recovery.absoluteString)"))
+        \(style.dim("For more detailed steps, follow Apple’s recovery mode guide. \(GuideLinks.recovery.absoluteString)"))
+        \(style.dim("When Startup Options appears, select \(name) instead of Options."))
         """
     }
 }

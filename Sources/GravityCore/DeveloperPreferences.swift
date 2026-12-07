@@ -26,7 +26,6 @@ public struct DeveloperPreferences: Equatable, Sendable {
         options.releaseChannel = saved["releaseChannel"] as? String ?? options.releaseChannel
         options.bypassImageChecks = saved["bypassImageChecks"] as? Bool ?? options.bypassImageChecks
         options.allowUnsupportedMacs = saved["allowUnsupportedMacs"] as? Bool ?? options.allowUnsupportedMacs
-        options.verboseLogging = saved["verboseLogging"] as? Bool ?? options.verboseLogging
         options.keepDownloads = saved["keepDownloads"] as? Bool ?? options.keepDownloads
         guard (try? options.sources(defaultCatalog: ReleaseCatalog.productionURL, defaultRepository: ReleaseCatalog.productionRepository)) != nil else { return DeveloperPreferences() }
         return DeveloperPreferences(enabled: saved["enabled"] as? Bool ?? false, options: options)
@@ -36,7 +35,7 @@ public struct DeveloperPreferences: Equatable, Sendable {
         let defaults = defaults ?? Self.currentDefaults
         defaults.set(["version": 1, "enabled": enabled, "customCDN": options.customCDN,
             "releaseChannel": options.releaseChannel, "bypassImageChecks": options.bypassImageChecks,
-            "allowUnsupportedMacs": options.allowUnsupportedMacs, "verboseLogging": options.verboseLogging,
+            "allowUnsupportedMacs": options.allowUnsupportedMacs,
             "keepDownloads": options.keepDownloads], forKey: Self.key)
     }
 }

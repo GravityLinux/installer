@@ -12,5 +12,6 @@ enum J604 {
         presentation: BoardPresentation(marketingName: "14-inch MacBook Pro with M4", symbol: "laptopcomputer", status: "Untested",
             notes: "Untested on hardware.",
             powerButtonHelp: "Hold the power button at the top-right of the keyboard until startup options appear.",
-            postInstallNote: "Installation and hardware behavior have not been tested on this board."))
+            postInstallNote: "Installation and hardware behavior have not been tested on this board."),
+        availability: .developer)
 }

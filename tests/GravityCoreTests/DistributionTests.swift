@@ -23,6 +23,7 @@ private final class DistributionFixture {
         for dir in [server, package, capture, downloads, applications] { try mkdir(dir) }
         try copy(repository.appending("install.sh"), package.appending("install.sh"))
         try copy(repository.appending("install.sh"), package.appending("Gravity Installer.app/Contents/Resources/launch.sh"))
+        try copy(repository.appending("scripts/gravity-installer"), package.appending("Gravity Installer.app/Contents/Resources/gravity-installer"))
         let binary = package.appending("Gravity Installer.app/Contents/MacOS/gravity-installer")
         let client = """
         #!/bin/sh
@@ -151,4 +152,53 @@ private final class DistributionFixture {
         #expect(error.localizedDescription.contains("sudo:"))
     }
     #expect(try String(contentsOf: existingApp.appending("Contents/Info.plist")) == "locked")
+}
+@Test func productionBootstrapMatchesGenericBootstrapExceptDefaultURL() throws {
+    let fixture = try DistributionFixture()
+    let generic = try String(contentsOf: fixture.bootstrap, encoding: .utf8)
+    let prod = try String(contentsOf: fixture.repository.appending("scripts/bootstrap-prod.sh"), encoding: .utf8)
+    let expected = generic.replacingOccurrences(
+        of: "export INSTALLER_BASE=${INSTALLER_BASE:-}",
+        with: "export INSTALLER_BASE=${INSTALLER_BASE:-https://github.com/GravityLinux/installer/releases/latest/download}"
+    )
+    #expect(prod != generic)
+    #expect(prod == expected)
+    let output = try SystemCommands().run(
+        "/usr/bin/env",
+        fixture.environment + ["/bin/sh", "-s", "--", "--update"],
+        input: Data(prod.utf8)
+    )
+    #expect(String(decoding: output, as: UTF8.self).contains("0.1.0: installed at"))
+}
+@Test func bootstrapInstallsCLIWrapperAndEscalatesWhenBinDirIsReadOnly() throws {
+    guard geteuid() != 0 else { return }
+    let fixture = try DistributionFixture()
+    let binDir = fixture.root.appending("bin")
+    try mkdir(binDir)
+    _ = try SystemCommands().run(
+        "/usr/bin/env",
+        fixture.environment + ["GRAVITY_BIN_DIR=\(binDir.path)", "/bin/sh", "-s", "--", "--update"],
+        input: Data(contentsOf: fixture.bootstrap)
+    )
+    let installedWrapper = binDir.appending("gravity-installer")
+    #expect(fm.isExecutableFile(atPath: installedWrapper.path))
+
+    let roBinDir = fixture.root.appending("ro-bin")
+    try mkdir(roBinDir)
+    try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: roBinDir.path)
+    defer { _ = try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: roBinDir.path) }
+    do {
+        _ = try SystemCommands().run(
+            "/usr/bin/env",
+            fixture.environment + [
+                "GRAVITY_BIN_DIR=\(roBinDir.path)",
+                "/usr/bin/perl", "-MPOSIX=setsid", "-e",
+                "my $pid = fork(); die $! unless defined $pid; if ($pid) { waitpid($pid, 0); exit($? >> 8); } setsid() > 0 or die $!; exec '/bin/sh', '-s', '--', '--update'"
+            ],
+            input: Data(contentsOf: fixture.bootstrap)
+        )
+        Issue.record("Expected bootstrap to escalate via sudo when bin dir is read-only")
+    } catch {
+        #expect(error.localizedDescription.contains("sudo:"))
+    }
 }

@@ -128,7 +128,7 @@ enum InstallPreflight {
         if let next = template.next_object, template.mode != .bootloader {
             try require(hasEFI, "Chainloading requires an EFI partition")
             try require(!next.isEmpty && next.canBeConverted(to: .ascii) && !next.contains("\n") && !next.contains("\0"),
-                "Invalid m1n1 variables")
+                "Invalid Graviton variables")
         }
         if let extras = template.extras, !extras.isEmpty, template.mode != .bootloader {
             try require(hasEFI, "Additional files require an EFI partition")

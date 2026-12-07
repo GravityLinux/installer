@@ -64,11 +64,30 @@ private typealias T = InstallerTheme
                     }.background(.white)
                 }
             }
-            if model.safety || model.credentialsSheet {
-                T.ink.opacity(0.22).padding(.top, 44).ignoresSafeArea(edges: .bottom).onTapGesture {}
-                if model.safety { safetySheet.padding(.top, 44) }
-                else { authenticationSheet.padding(.top, 44) }
+            ZStack(alignment: .top) {
+                if model.safety || model.credentialsSheet {
+                    T.ink.opacity(0.22)
+                        .ignoresSafeArea(edges: .bottom)
+                        .onTapGesture {}
+                        .transition(.opacity)
+                        .zIndex(0)
+                }
+                if model.safety {
+                    safetySheet
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .zIndex(1)
+                } else if model.credentialsSheet {
+                    authenticationSheet
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .zIndex(2)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .clipped()
+            .padding(.top, 44)
+            .allowsHitTesting(model.safety || model.credentialsSheet)
+            .animation(model.renderingPreview ? nil : .spring(response: 0.28, dampingFraction: 0.9), value: model.credentialsSheet)
+            .animation(model.renderingPreview ? nil : .spring(response: 0.28, dampingFraction: 0.9), value: model.safety)
         }.foregroundStyle(T.ink).font(T.font(14)).tint(T.accent).background(.white).preferredColorScheme(.light)
         .onChange(of: model.developerSheet) { open in if open { DeveloperOptionsWindow.shared.show(model: model); model.developerSheet = false } }
         .onExitCommand { if model.credentialsSheet { model.credentialsSheet = false; model.password = "" }; model.safety = false }
@@ -107,6 +126,8 @@ private typealias T = InstallerTheme
     }
     @ViewBuilder private var content: some View {
         switch model.screen {
+        case .checkingUpdates:
+            VStack { Spacer(minLength: 0); VStack(spacing: 20) { ProgressView().controlSize(.large); Text(model.updateStatusTitle).font(T.font(28, .semibold)) }.frame(maxWidth: .infinity); Spacer(minLength: 0) }
         case .checking:
             VStack { Spacer(minLength: 0); VStack(spacing: 20) { ProgressView().controlSize(.large); Text("Gathering Info").font(T.font(28, .semibold)) }.frame(maxWidth: .infinity); Spacer(minLength: 0) }
         case .welcome: welcome
@@ -339,8 +360,9 @@ private typealias T = InstallerTheme
             HStack(spacing: 14) {
                 QRCode(url: GuideLinks.recovery).frame(width: 52, height: 52).padding(4).background(.white, in: RoundedRectangle(cornerRadius: 8))
                 VStack(alignment: .leading, spacing: 2) {
-                    (Text("Your screen will go dark. ").font(T.font(13, .semibold)) + Text("Scan to keep these steps on your phone, or open the guide.").font(T.font(13)))
-                    Link("gravitylinux.org/finish", destination: GuideLinks.recovery).font(T.mono(12))
+                    (Text("Your screen will go dark. ").font(T.font(13, .semibold)) + Text("For more detailed steps, follow Apple’s recovery mode guide.").font(T.font(13)))
+                    Link("https://support.apple.com/en-us/102518", destination: GuideLinks.recovery).font(T.mono(12))
+                    Text("When Startup Options appears, select \(model.volumeName) instead of Options.").font(T.font(12)).foregroundStyle(T.muted)
                 }
             }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(T.surface, in: RoundedRectangle(cornerRadius: 12))
             Spacer(minLength: 0)
@@ -514,7 +536,7 @@ private typealias T = InstallerTheme
                 if model.supportIssue?.reason == .developerRequired { PillButton(title: "Developer Options…", primary: true) { model.developerSheet = true } }
                 else { PillButton(title: "Check Again", primary: true) { Task { await model.load() } } }
             case .existing, .removed: PillButton(title: "Quit") { NSApp.terminate(nil) }
-            case .checking, .installing: PillButton(title: "Continue", primary: true) {}.disabled(true)
+            case .checkingUpdates, .checking, .installing: PillButton(title: "Continue", primary: true) {}.disabled(true)
             }
         }.padding(.horizontal, 24).frame(height: 64).overlay(alignment: .top) { T.hairline.frame(height: 1) }
     }

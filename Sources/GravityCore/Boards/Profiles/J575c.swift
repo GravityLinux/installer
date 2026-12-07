@@ -11,5 +11,6 @@ enum J575c {
         presentation: BoardPresentation(marketingName: "Mac Studio with M4 Max", symbol: "desktopcomputer", status: "Untested",
             notes: "Untested on hardware.",
             powerButtonHelp: "Hold the power button on the back of your Mac Studio until startup options appear.",
-            postInstallNote: "Installation and hardware behavior have not been tested on this board."))
+            postInstallNote: "Installation and hardware behavior have not been tested on this board."),
+        availability: .developer)
 }

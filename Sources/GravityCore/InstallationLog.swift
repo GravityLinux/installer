@@ -8,15 +8,13 @@ final class InstallationLog: @unchecked Sendable {
     private var previousStep: InstallStep?
     private var previousTitle: String?
     private var previousDetail: String?
-    private let verbose: Bool
     var lastContext: String? {
         lock.lock(); defer { lock.unlock() }
         guard let title = previousTitle else { return nil }
         if let detail = previousDetail, !detail.isEmpty { return "\(title) (\(detail))" }
         return title
     }
-    init(enabled: Bool, verbose: Bool = true) {
-        self.verbose = verbose
+    init(enabled: Bool) {
         let path = URL(fileURLWithPath: "/var/log/gravity-installer.log")
         if enabled {
             if !fm.fileExists(atPath: path.path) { fm.createFile(atPath: path.path, contents: nil, attributes: [.posixPermissions: 0o600]) }
@@ -28,7 +26,7 @@ final class InstallationLog: @unchecked Sendable {
         // Log operation boundaries, never user credentials or PTY transcripts.
         if event.step == previousStep && event.title == previousTitle && event.detail == previousDetail && event.fraction != 1 { return }
         previousStep = event.step; previousTitle = event.title; previousDetail = event.detail
-        let line = "\(ISO8601DateFormatter().string(from: Date())) \(event.step.rawValue) \(event.title)\(verbose ? event.detail.map { " " + $0 } ?? "" : "")\n"
+        let line = "\(ISO8601DateFormatter().string(from: Date())) \(event.step.rawValue) \(event.title)\(event.detail.map { " " + $0 } ?? "")\n"
         try? handle?.write(contentsOf: Data(line.utf8))
     }
     func failure(_ message: String) {

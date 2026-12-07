@@ -123,3 +123,64 @@ private func startupFixture(_ temp: TemporaryDirectory, disabled: Bool = false) 
     #expect(StartupVolume.defaultGroup(in: [:]).isEmpty)
     #expect(StartupVolume.defaultGroup(in: ["boot-volume": "invalid"]).isEmpty)
 }
+
+@Test func stage2LauncherWritesMinimalBundleMetadataAndVersionedPhysicalMedia() throws {
+    let temp = try TemporaryDirectory()
+    let system = temp.url.appending("Gravity Linux")
+    let app = system.appending("Finish Installation.app")
+    try mkdir(app.appending("Contents/MacOS"))
+    try mkdir(app.appending("Contents/Resources"))
+    try writePlist([
+        "CFBundleIdentifier": "org.gravitylinux.installer",
+        "CFBundleName": "Install Gravity Linux",
+        "CFBundleExecutable": "gravity-installer",
+        "NSPrincipalClass": "NSApplication"
+    ], app.appending("Contents/Info.plist"))
+
+    let board = try BoardRegistry.builtIn.profile(id: "j616c", developer: true)
+    let record = Stage2Record(
+        version: 1,
+        vgid: "11111111-2222-3333-4444-555555555555",
+        prebootUUID: "66666666-7777-8888-9999-AAAAAAAAAAAA",
+        name: "Gravity Linux",
+        macOSPartitionUUID: "BBBBBBBB-CCCC-DDDD-EEEE-FFFFFFFFFFFF",
+        partitions: [],
+        ready: true,
+        complete: false
+    )
+    try Stage2Launcher.configure(app: app, record: record, board: board)
+
+    let info = try plist(app.appending("Contents/Info.plist"))
+    #expect(Set(info.keys) == ["CFBundleDisplayName", "CFBundleExecutable"])
+    #expect(string(info["CFBundleDisplayName"]) == "Finish Installation")
+    #expect(string(info["CFBundleExecutable"]) == Stage2Launcher.executableName)
+
+    let strings = try String(contentsOf: app.appending("Contents/Resources/en.lproj/InfoPlist.strings"), encoding: .utf8)
+    #expect(strings.contains("\"CFBundleDisplayName\" = \"Finish Installation\";"))
+    #expect(fm.fileExists(atPath: app.appending("Contents/MacOS/\(Stage2Launcher.executableName)").path))
+    #expect(fm.fileExists(atPath: app.appending("Contents/Resources/\(Stage2Launcher.fallbackScriptName)").path))
+
+    let media = Stage2Launcher.physicalMediaPlist(systemVersion: [
+        "ProductVersion": "26.6.2",
+        "ProductBuildVersion": "25G83"
+    ])
+    #expect(string(media["AppName"]) == "Finish Installation.app")
+    #expect(string(media["ProductVersion"]) == "26.6.2")
+    #expect(string(media["ProductBuildVersion"]) == "25G83")
+
+    // Repair path upgrades stale 12.1 .IAPhysicalMedia from SystemVersion-disabled.plist.
+    try mkdir(system.appending("System/Library/CoreServices"))
+    try writePlist([
+        "ProductVersion": "26.6.2",
+        "ProductBuildVersion": "25G83"
+    ], system.appending("System/Library/CoreServices/SystemVersion-disabled.plist"))
+    try writePlist([
+        "AppName": "Finish Installation.app",
+        "ProductVersion": "12.1",
+        "ProductBuildVersion": "00A191"
+    ], system.appending("IAPhysicalMedia-disabled.plist"))
+    try Stage2Launcher.refreshPhysicalMedia(systemVolume: system)
+    let refreshed = try plist(system.appending("IAPhysicalMedia-disabled.plist"))
+    #expect(string(refreshed["ProductVersion"]) == "26.6.2")
+    #expect(string(refreshed["ProductBuildVersion"]) == "25G83")
+}

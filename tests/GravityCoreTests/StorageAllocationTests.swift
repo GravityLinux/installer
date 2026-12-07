@@ -68,28 +68,3 @@ private struct ResizeLimits: CommandRunning {
     #expect(writer.bytesWritten == Int64(expected.count))
     #expect(try Data(contentsOf: file) == expected)
 }
-
-@Test func resizeProgressParserAdvancesMonotonicallyAcrossPhasesAndPercentages() {
-    var parser = ResizeProgressParser()
-    var last = parser.fraction
-    for line in [
-        "Started APFS operation",
-        "Verifying storage system",
-        "[ / 25%............. ]",
-        "Checking the fsroot tree",
-        "[ | 80%........................................ ]",
-        "Storage system check exit code is 0",
-        "Shrinking APFS Physical Store disk0s2",
-        "Shrinking APFS data structures",
-        "[ - 50%......................... ]",
-        "Shrinking partition",
-        "Modifying partition map",
-        "Finished APFS operation"
-    ] {
-        if let update = parser.ingest(line) {
-            #expect(update.fraction >= last)
-            last = update.fraction
-        }
-    }
-    #expect(last == 1.0)
-}

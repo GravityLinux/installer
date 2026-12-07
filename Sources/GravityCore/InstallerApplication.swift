@@ -66,8 +66,11 @@ public struct InstallerDistribution: Codable, Equatable, Sendable {
 /// lives beside the app, so atomically swapping the bundle cannot replace it.
 public final class InstallerApplicationLock {
     private let descriptor: Int32
+    static func lockFileURL(for app: URL) -> URL {
+        app.deletingLastPathComponent().appending(".gravity-installer-\(Data(app.standardizedFileURL.path.utf8).sha256.prefix(16)).lock")
+    }
     public init(app: URL, exclusive: Bool, create: Bool = false) throws {
-        let path = app.deletingLastPathComponent().appending(".gravity-installer-\(Data(app.standardizedFileURL.path.utf8).sha256.prefix(16)).lock")
+        let path = Self.lockFileURL(for: app)
         descriptor = open(path.path, (create ? O_RDWR | O_CREAT : O_RDONLY) | O_CLOEXEC | O_NOFOLLOW, 0o644)
         try require(descriptor >= 0, "Could not open the installed app's update lock. Run the bootstrap again to repair the app.")
         if create { _ = fchmod(descriptor, 0o644) }
