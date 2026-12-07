@@ -207,47 +207,22 @@ struct J700Firmware: BoardFirmwareLoading {
 /// from the local factory record. The operating bank follows the driver's
 /// explicit qualified 6 GHz group 28 policy, not an inferred all-channel map.
 enum J700FactoryCalibration {
-    private static func nodes(_ data: Data) throws -> [DERNode] {
-        var result: [DERNode] = [], position = 0
-        while position < data.count {
-            let tag = data[position]; position += 1
-            if tag & 31 == 31 {
-                var bytes = 0
-                while true {
-                    try require(position < data.count && bytes < 6, "Invalid BWC2 extended DER tag")
-                    let value = data[position]; position += 1; bytes += 1
-                    try require(bytes != 1 || value & 127 != 0, "Noncanonical BWC2 extended DER tag")
-                    if value & 128 == 0 { break }
-                }
-            }
-            try require(position < data.count, "Truncated BWC2 DER length")
-            var length = Int(data[position]); position += 1
-            if length & 128 != 0 {
-                let bytes = length & 127
-                try require((1...4).contains(bytes), "Invalid BWC2 DER length")
-                length = Int(try data.uint(position, bytes, big: true)); position += bytes
-                try require(length >= 128, "Noncanonical BWC2 DER length")
-            }
-            result.append(DERNode(tag: tag, data: try data.part(position, length))); position += length
-        }
-        return result
-    }
     static func records(_ factory: Data) throws -> [String: Data] {
         try require((100...1_048_576).contains(factory.count), "Invalid BWC2 factory record size")
         let outer = try DERNode.sequence(factory)
         try require(outer.count >= 2 && outer[0].text == "IMG4" && outer[1].tag == 0x30, "Expected BWC2 IMG4")
         let im4p = try outer[1].children()
         try require(im4p.count == 4 && im4p[0].text == "IM4P" && im4p[1].text == "BWC2" && im4p[3].tag == 4, "Expected uncompressed BWC2 IM4P")
-        let roots = try nodes(im4p[3].data)
+        let roots = try DERNode.parse(im4p[3].data)
         try require(roots.count == 1 && roots[0].tag == 0x30, "Invalid BWC2 payload")
-        let fields = try nodes(roots[0].data)
+        let fields = try roots[0].children()
         try require(fields.count >= 3 && fields[0].integer() == Data("BWC2".utf8).uint(0, 4) && fields[1].integer() == 0x03000300, "Unsupported BWC2 factory format")
         var records: [String: Data] = [:]
         let names = ["BCAL", "OCA2", "OCAL", "WCA0", "WCAL"]
         func visit(_ entries: [DERNode], depth: Int) throws {
             try require(depth <= 8, "BWC2 nesting exceeds limit")
-            for entry in entries where entry.tag & 32 != 0 {
-                let children = try nodes(entry.data)
+            for entry in entries where entry.tag.constructed {
+                let children = try entry.children()
                 if entry.tag == 0x30, children.count >= 1, children[0].tag == 2 {
                     let identifier = try children[0].integer()
                     if let name = try names.first(where: { try Data($0.utf8).uint(0, 4) == identifier }) {
