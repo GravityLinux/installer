@@ -3,36 +3,6 @@
 import Foundation
 import Compression
 
-struct DERNode {
-    let tag: UInt8
-    let data: Data
-    var text: String { String(decoding: data, as: UTF8.self) }
-    func integer() throws -> UInt64 {
-        try require(tag == 2 && !data.isEmpty && data.count <= 8 && data[0] & 0x80 == 0, "Invalid DER integer")
-        var result: UInt64 = 0; for byte in data { result = result << 8 | UInt64(byte) }; return result
-    }
-    func children() throws -> [DERNode] { try DERNode.parse(data) }
-    static func parse(_ data: Data) throws -> [DERNode] {
-        var result: [DERNode] = []; var pos = 0
-        while pos < data.count {
-            let tag = data[pos]; pos += 1
-            try require(tag & 0x1f != 0x1f && pos < data.count, "Invalid DER tag")
-            var length = Int(data[pos]); pos += 1
-            if length & 0x80 != 0 {
-                let bytes = length & 0x7f
-                try require(bytes > 0 && bytes <= 4, "Invalid DER length")
-                length = Int(try data.uint(pos, bytes, big: true)); pos += bytes
-                try require(length >= 128, "Noncanonical DER length")
-            }
-            let value = try data.part(pos, length); pos += length; result.append(DERNode(tag: tag, data: value))
-        }
-        return result
-    }
-    static func sequence(_ data: Data) throws -> [DERNode] {
-        let nodes = try parse(data); try require(nodes.count == 1 && nodes[0].tag == 0x30, "Expected one DER sequence")
-        return try nodes[0].children()
-    }
-}
 struct IM4P {
     static func extract(_ data: Data) throws -> (name: String, data: Data) {
         let nodes = try DERNode.sequence(data)

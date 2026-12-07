@@ -30,7 +30,7 @@ struct RadioCalibration {
         let wanted = try Data(record.utf8).uint(0, 4); var matches: [Data] = []
         func visit(_ nodes: [DERNode], depth: Int) throws {
             try require(depth <= 8, "Factory record nesting exceeds limit")
-            for node in nodes where node.tag & 0x20 != 0 {
+            for node in nodes where node.tag.constructed {
                 let children = try node.children()
                 if try node.tag == 0x30 && !children.isEmpty && children[0].tag == 2 && children[0].integer() == wanted {
                     try require(children.count == 3 && children[1].tag == 0x16 && children[2].tag == 4, "Malformed calibration record")
