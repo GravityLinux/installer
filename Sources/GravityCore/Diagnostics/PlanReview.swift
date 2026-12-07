@@ -45,7 +45,11 @@ extension InstallPlan {
         c.check("software.kind", \.software.kind)
         c.check("software.presentation", \.software.presentation)
         c.check("macOSAfterBytes", \.macOSAfterBytes, describe: { $0.map(String.init) ?? "nil" })
-        c.check("changes", \.changes, describe: { $0.joined(separator: " | ") })
+        // Change summaries embed sizes formatted for the process locale, and the
+        // privileged worker runs under sudo with a different locale than the app
+        // (for example "245,1 GB" versus "245.1 GB"). Compare what the plan does,
+        // not its wording: the kinds here plus the exact byte counts above.
+        c.check("changes", { $0.structuredChanges.map(\.kind) }, describe: { $0.map(\.rawValue).joined(separator: ", ") })
         c.check("fingerprint", \.fingerprint, describe: DiagnosticFormat.short)
         c.check("policyFingerprint", \.policyFingerprint, describe: DiagnosticFormat.short)
         return c.differences

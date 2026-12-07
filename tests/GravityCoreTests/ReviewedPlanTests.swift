@@ -11,7 +11,8 @@ import Testing
     reviewed.fingerprint = "reviewed-disk"
     func reconstructed(selection: InstallSelection? = nil, target: StorageTarget? = nil, fingerprint: String = "reviewed-disk") -> InstallPlan {
         InstallPlan(id: UUID().uuidString, selection: selection ?? reviewed.selection, target: target ?? reviewed.target,
-            software: reviewed.software, macOSAfterBytes: reviewed.macOSAfterBytes, changes: reviewed.changes, fingerprint: fingerprint)
+            software: reviewed.software, macOSAfterBytes: reviewed.macOSAfterBytes, changes: reviewed.changes,
+            structuredChanges: reviewed.structuredChanges, fingerprint: fingerprint)
     }
     #expect(reviewed.hasSameReview(as: reconstructed()))
     let target = reviewed.target
