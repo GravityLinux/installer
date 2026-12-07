@@ -159,7 +159,7 @@ private final class DistributionFixture {
     let prod = try String(contentsOf: fixture.repository.appending("scripts/bootstrap-prod.sh"), encoding: .utf8)
     let expected = generic.replacingOccurrences(
         of: "export INSTALLER_BASE=${INSTALLER_BASE:-}",
-        with: "export INSTALLER_BASE=${INSTALLER_BASE:-https://github.com/GravityLinux/installer/releases/latest/download}"
+        with: "export INSTALLER_BASE=${INSTALLER_BASE:-https://cdn.gravitylinux.org/installer}"
     )
     #expect(prod != generic)
     #expect(prod == expected)

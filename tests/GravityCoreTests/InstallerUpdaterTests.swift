@@ -56,10 +56,10 @@ private func makeUpdaterTestApp(at directory: URL, version: String, release: Str
     let dist = InstallerDistribution(
         installationPath: "/Applications/Gravity Installer.app",
         channel: "stable",
-        installerBaseURL: URL(string: "https://github.com/GravityLinux/installer/releases/latest/download")!,
-        latestURL: URL(string: "https://github.com/GravityLinux/installer/releases/latest/download/latest")!
+        installerBaseURL: URL(string: "https://cdn.gravitylinux.org/installer")!,
+        latestURL: URL(string: "https://cdn.gravitylinux.org/installer/latest")!
     )
-    #expect(InstallerUpdater.manifestURL(for: dist).absoluteString == "https://github.com/GravityLinux/installer/releases/latest/download/latest.json")
+    #expect(InstallerUpdater.manifestURL(for: dist).absoluteString == "https://cdn.gravitylinux.org/installer/latest.json")
 
     let current = InstallerBuildInfo(version: "0.9.1", release: "v0.9.1", revision: "aaa")
     let jsonPayload = try JSONEncoder().encode(InstallerLatestManifest(version: "0.9.2", release: "v0.9.2", package: "installer-v0.9.2.tar.gz", sha256: validSHA))
@@ -87,8 +87,8 @@ private func makeUpdaterTestApp(at directory: URL, version: String, release: Str
     let dist = InstallerDistribution(
         installationPath: app.path,
         channel: "stable",
-        installerBaseURL: URL(string: "https://github.com/GravityLinux/installer/releases/latest/download")!,
-        latestURL: URL(string: "https://github.com/GravityLinux/installer/releases/latest/download/latest")!
+        installerBaseURL: URL(string: "https://cdn.gravitylinux.org/installer")!,
+        latestURL: URL(string: "https://cdn.gravitylinux.org/installer/latest")!
     )
     try write(try JSONEncoder().encode(dist), to: InstallerDistribution.location(in: app))
 

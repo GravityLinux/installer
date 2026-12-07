@@ -11,7 +11,7 @@ if true; then
     export LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8
     export PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
-    export INSTALLER_BASE=${INSTALLER_BASE:-https://github.com/GravityLinux/installer/releases/latest/download}
+    export INSTALLER_BASE=${INSTALLER_BASE:-https://cdn.gravitylinux.org/installer}
     export VERSION_FLAG=${VERSION_FLAG:-$INSTALLER_BASE/latest}
     export INSTALLER_DATA=${INSTALLER_DATA:-https://cdn.gravitylinux.org/installer/installer_data.json}
     export REPO_BASE=${REPO_BASE:-https://cdn.gravitylinux.org}
