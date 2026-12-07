@@ -371,11 +371,6 @@ public struct InstallPlan: Codable, Identifiable, Sendable {
         policyFingerprint = try c.decodeIfPresent(String.self, forKey: .policyFingerprint)
     }
 
-    public func hasSameReview(as other: InstallPlan) -> Bool {
-        selection == other.selection && target.id == other.target.id && target.kind == other.target.kind
-            && target.name == other.target.name && target.totalBytes == other.target.totalBytes && target.unallocatedBytes == other.target.unallocatedBytes && software == other.software
-            && macOSAfterBytes == other.macOSAfterBytes && changes == other.changes && fingerprint == other.fingerprint && policyFingerprint == other.policyFingerprint
-    }
 }
 public struct Credentials: Sendable {
     public let username: String
@@ -411,6 +406,9 @@ public struct EngineConfiguration: Sendable {
     }
     var policyFingerprint: String { Data("\(boardDeveloper):\(bypassImageChecks):\(experimentalImages)".utf8).sha256 }
     public var demo = false
+    /// Where this process writes its diagnostic log. Nil keeps the default:
+    /// root workers log to /var/log, other processes do not log.
+    public var diagnosticLogURL: URL?
     public init(resourceDirectory: URL, appBundle: URL? = nil, stage2URL: URL? = nil, demo: Bool = false,
                 catalogURL: URL = ReleaseCatalog.productionURL, repositoryURL: URL = ReleaseCatalog.productionRepository) {
         self.resourceDirectory = resourceDirectory; self.appBundle = appBundle; self.stage2URL = stage2URL; self.demo = demo

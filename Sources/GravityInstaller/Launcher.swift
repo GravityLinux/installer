@@ -32,7 +32,8 @@ import GravityCore
         ProcessSignalSupport.ignoreBrokenPipe()
         do {
             applicationLock = try InstallerApplicationLock.acquireForCurrentProcess()
-            let options = try LaunchOptions()
+            var options = try LaunchOptions()
+            options.configuration.enableClientDiagnosticLog()
             initialLaunchOptions = options
             if options.version { print(InstallerBuildInfo.current.description); return }
             if let destination = options.deploymentPath {
