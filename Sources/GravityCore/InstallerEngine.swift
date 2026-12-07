@@ -63,7 +63,7 @@ private final class EngineState: @unchecked Sendable {
     private let commands: CommandRunning
     private let events: EventSink
     private let powerStatus: @Sendable () throws -> PowerSourceStatus
-    private let log: InstallationLog
+    private let log: DiagnosticLog
     private var templates: [String: SoftwareTemplate] = [:]
     private var inspectedBoard: BoardProfile?
     private var plans: [String: (InstallPlan, String)] = [:]
@@ -80,9 +80,10 @@ private final class EngineState: @unchecked Sendable {
         self.commands = commands
         self.boards = boards
         self.powerStatus = powerStatus
-        let log = InstallationLog(enabled: !configuration.demo && geteuid() == 0)
+        let log = DiagnosticLog(destination: DiagnosticLog.destination(for: configuration))
         self.log = log
-        self.events = { event in log.append(event); events(event) }
+        self.events = { event in log.event(event); events(event) }
+        log.record(.session(build: .current, configuration: configuration))
     }
 
     private func root() throws {
@@ -135,7 +136,10 @@ private final class EngineState: @unchecked Sendable {
         if system.bootMode == "macOS" {
             try require(current.administrators.contains(system.loginUser), "The local macOS session must belong to a machine-owner administrator")
         }
-        return Scan(board: board, system: system, disk: disk, name: name, partitions: parts, systems: systems, current: current)
+        let result = Scan(board: board, system: system, disk: disk, name: name, partitions: parts, systems: systems, current: current)
+        log.recordOnce("hardware") { .hardware(system, board: board) }
+        log.record(.disk(name: name, partitions: parts, systems: systems, current: current, fingerprint: result.fingerprint), deduplicate: true)
+        return result
     }
 
     private func loadReleases(for board: BoardProfile) throws {
@@ -152,6 +156,7 @@ private final class EngineState: @unchecked Sendable {
         if configuration.developer && board.installationModes.contains(.bootloader) {
             templates[board.id + ":local:bootloader"] = .bootloaderOnly(bootObject: board.boot.stage1)
         }
+        log.record(.catalog(source: configuration.catalogURL, softwareIDs: templates, storage: board.storage), deduplicate: true)
     }
 
     private func upfrontWorkingBufferBytes(for board: BoardProfile) -> Int64 {
@@ -259,12 +264,14 @@ private final class EngineState: @unchecked Sendable {
         } else {
             defaultAdmin = orderedAdmins[0]
         }
+        let storageTargets = try targets(scan, workingBufferBytes: upfrontWorkingBufferBytes(for: scan.board) + InstallPreflight.backgroundWriteMarginBytes)
+        log.record(.targets(storageTargets), deduplicate: true)
         return Inspection(
             model: scan.board.id,
             bootMode: scan.system.bootMode,
             administrator: defaultAdmin,
             administrators: orderedAdmins,
-            targets: try targets(scan, workingBufferBytes: upfrontWorkingBufferBytes(for: scan.board) + InstallPreflight.backgroundWriteMarginBytes),
+            targets: storageTargets,
             software: [],
             existing: existing,
             board: scan.board.presentation,
@@ -303,6 +310,7 @@ private final class EngineState: @unchecked Sendable {
             }
         }
         plan.fingerprint = scan.fingerprint; plan.policyFingerprint = configuration.policyFingerprint
+        log.record(.plan(plan, title: "plan"))
         plans.removeAll(); plans[plan.id] = (plan, scan.fingerprint); return plan
     }
 
@@ -602,7 +610,9 @@ private final class EngineState: @unchecked Sendable {
         guard let systemVolume = os.system else { throw InstallerError("Startup system volume is not mounted") }
         _ = try StartupVolume(system: systemVolume, group: os.vgid, name: os.label)
             .prepareRecovery(credentials: credentials, recovery: recovery, commands: commands, events: events) { selected in
-                log.bootSelection(target: selected.targetGroup, selected: selected.selectedGroup, device: selected.device)
+                let observed = UUID(uuidString: selected.selectedGroup)?.uuidString ?? "unavailable"
+                let matches = selected.targetGroup.caseInsensitiveCompare(selected.selectedGroup) == .orderedSame
+                log.note("startup-selection", [("target", selected.targetGroup), ("selected", observed), ("system", selected.device), ("matches", "\(matches)")])
             }
     }
 
@@ -660,17 +670,36 @@ private final class EngineState: @unchecked Sendable {
     }
 
     func installReviewed(_ reviewed: InstallPlan, credentials: Credentials) throws {
-        try root(); _ = try inspect(); _ = try availableSoftware()
-        let fresh = try plan(reviewed.selection)
-        try require(fresh.hasSameReview(as: reviewed), "The installation plan changed after review. Review it again before installing.")
+        let fresh = try loggingFailure {
+            try root()
+            log.record(.plan(reviewed, title: "reviewed plan (from client)"))
+            _ = try inspect(); _ = try availableSoftware()
+            let fresh = try plan(reviewed.selection)
+            try requireSameReview(reviewed.reviewDifferences(from: fresh), "The installation plan changed after review", next: "Review it again before installing.")
+            return fresh
+        }
         try install(planID: fresh.id, credentials: credentials)
     }
 
     func maintainReviewed(_ reviewed: MaintenancePlan, credentials: Credentials) throws {
-        try root()
-        let fresh = try planMaintenance(installationID: reviewed.installationID, operation: reviewed.operation)
-        try require(fresh.hasSameReview(as: reviewed), "The maintenance plan changed after review. Review it again before continuing.")
+        let fresh = try loggingFailure {
+            try root()
+            let fresh = try planMaintenance(installationID: reviewed.installationID, operation: reviewed.operation)
+            try requireSameReview(reviewed.reviewDifferences(from: fresh), "The maintenance plan changed after review", next: "Review it again before continuing.")
+            return fresh
+        }
         try maintain(planID: fresh.id, credentials: credentials)
+    }
+
+    /// Logs errors from steps that run before `install`/`maintain` take over their own failure reporting.
+    private func loggingFailure<T>(_ work: () throws -> T) throws -> T {
+        do { return try work() } catch { log.failure(error.localizedDescription); throw error }
+    }
+
+    private func requireSameReview(_ differences: [ReviewDifference], _ problem: String, next: String) throws {
+        guard !differences.isEmpty else { return }
+        log.record(.reviewMismatch(differences))
+        throw InstallerError("\(problem) (\(differences.fieldSummary)). \(next)")
     }
 
     func planMaintenance(installationID: String, operation: MaintenanceOperation) throws -> MaintenancePlan {
@@ -954,9 +983,5 @@ public struct MaintenancePlan: Codable, Identifiable, Sendable {
 
     public init(id: String, installationID: String, operation: MaintenanceOperation, changes: [String], fingerprint: String) {
         self.id = id; self.installationID = installationID; self.operation = operation; self.changes = changes; self.fingerprint = fingerprint
-    }
-
-    public func hasSameReview(as other: MaintenancePlan) -> Bool {
-        installationID == other.installationID && operation == other.operation && changes == other.changes && fingerprint == other.fingerprint
     }
 }
