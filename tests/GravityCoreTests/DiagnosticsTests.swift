@@ -33,6 +33,22 @@ private func temporaryLog() -> URL {
     #expect(reviewed.hasSameReview(as: current))
 }
 
+/// Regression: the app and its sudo worker format sizes in different locales.
+@Test func reviewIgnoresLocaleFormattingOfChangeSummaries() async throws {
+    let (_, reviewed) = try await demoPlan()
+    func rebuilt(_ structured: [PlanChange]) -> InstallPlan {
+        InstallPlan(id: "worker", selection: reviewed.selection, target: reviewed.target, software: reviewed.software,
+            macOSAfterBytes: reviewed.macOSAfterBytes, changes: structured.map(\.summary), structuredChanges: structured,
+            fingerprint: reviewed.fingerprint, policyFingerprint: reviewed.policyFingerprint)
+    }
+    let otherLocale = reviewed.structuredChanges.map { PlanChange(kind: $0.kind, summary: $0.summary.replacingOccurrences(of: " GB", with: " Go")) }
+    #expect(otherLocale.map(\.summary) != reviewed.changes)
+    #expect(reviewed.hasSameReview(as: rebuilt(otherLocale)))
+
+    let extraStep = reviewed.structuredChanges + [PlanChange(kind: .unallocatedGap, summary: "Leave space")]
+    #expect(reviewed.reviewDifferences(from: rebuilt(extraStep)).map(\.field) == ["changes"])
+}
+
 @Test func maintenanceReviewDifferencesNameChangedFields() {
     let reviewed = MaintenancePlan(id: "a", installationID: "vg", operation: .repair, changes: ["Repair"], fingerprint: "disk")
     let current = MaintenancePlan(id: "b", installationID: "vg", operation: .upgrade, changes: ["Repair"], fingerprint: "disk2")
