@@ -926,3 +926,96 @@ private final class UnmountTestCommands: CommandRunning, @unchecked Sendable {
     DiskManager(commands: stuck).unmountCleanly("disk0s4", retryDelay: 0)
     #expect(stuck.calls == [["unmount", "disk0s4"], ["unmount", "disk0s4"], ["unmount", "force", "disk0s4"]])
 }
+
+private final class Stage2NVRAMCommands: CommandRunning, @unchecked Sendable {
+    var existingBootArgs: Any? = nil
+    var failNVRAMRead = false
+    var nvramWrites: [String] = []
+    var nvramReads = 0
+    func run(_ executable: String, _ arguments: [String], input: Data?) throws -> Data {
+        if executable.hasSuffix("bputil") && arguments.first == "-d" {
+            return Data("Current OS environment: one true recoveryOS\nPairing: Paired\n".utf8)
+        }
+        if executable == "/usr/sbin/nvram" {
+            if arguments == ["-xp"] {
+                nvramReads += 1
+                if failNVRAMRead { throw InstallerError("nvram unavailable") }
+                var dict: [String: Any] = ["auto-boot": Data("true".utf8)]
+                if let existingBootArgs { dict["boot-args"] = existingBootArgs }
+                return try PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0)
+            }
+            if let arg = arguments.first { nvramWrites.append(arg) }
+        }
+        return Data()
+    }
+    func authenticated(_ executable: String, _ arguments: [String], credentials: Credentials) throws {}
+}
+
+@Test func stage2BootArgsPreservesExistingFlagsAndDeduplicatesVerbose() {
+    #expect(Stage2BootArgs.addingVerbose(to: "") == "-v")
+    #expect(Stage2BootArgs.addingVerbose(to: "   \n") == "-v")
+    #expect(Stage2BootArgs.addingVerbose(to: "keepsyms=1 debug=0x144") == "keepsyms=1 debug=0x144 -v")
+    #expect(Stage2BootArgs.addingVerbose(to: "-v") == nil)
+    #expect(Stage2BootArgs.addingVerbose(to: "keepsyms=1 -v debug=0x144") == nil)
+    #expect(Stage2BootArgs.addingVerbose(to: "foo-v -v2") == "foo-v -v2 -v")
+}
+
+@Test func stage2FinalizeSetsVerboseBootArgOnlyInDeveloperMode() throws {
+    func runFinalize(developerMode: Bool, existing: Any?, failRead: Bool = false) throws -> Stage2NVRAMCommands {
+        let temp = try TemporaryDirectory()
+        let config = try stage2Fixture(temp)
+        var record = try JSONDecoder().decode(Stage2Record.self, from: Data(contentsOf: config))
+        record.developerMode = developerMode
+        try write(JSONEncoder().encode(record), to: config)
+        let context = try Stage2Context(config)
+        let commands = Stage2NVRAMCommands()
+        commands.existingBootArgs = existing
+        commands.failNVRAMRead = failRead
+        try context.finalize(commands: commands, credentials: Credentials(username: "u", password: "ok"), events: { _ in })
+        return commands
+    }
+
+    // Standard mode: never touches NVRAM.
+    let standard = try runFinalize(developerMode: false, existing: nil)
+    #expect(standard.nvramReads == 0 && standard.nvramWrites.isEmpty)
+
+    // Developer mode with unset boot-args: sets -v.
+    let empty = try runFinalize(developerMode: true, existing: nil)
+    #expect(empty.nvramWrites == ["boot-args=-v"])
+
+    // Developer mode with existing args (Data with NUL terminator): appends -v without altering existing args.
+    let merged = try runFinalize(developerMode: true, existing: Data("keepsyms=1 debug=0x144\0".utf8))
+    #expect(merged.nvramWrites == ["boot-args=keepsyms=1 debug=0x144 -v"])
+
+    // Developer mode when -v is already present: no-op.
+    let already = try runFinalize(developerMode: true, existing: Data("keepsyms=1 -v debug=0x144\0".utf8))
+    #expect(already.nvramWrites.isEmpty)
+
+    // Developer mode when nvram -xp fails: refuses to clobber existing NVRAM.
+    let failedRead = try runFinalize(developerMode: true, existing: Data("keepsyms=1\0".utf8), failRead: true)
+    #expect(failedRead.nvramWrites.isEmpty)
+}
+
+@Test func stage2FallbackScriptPropagatesDeveloperModeAndPassesShellSyntaxCheck() throws {
+    let temp = try TemporaryDirectory()
+    let app = temp.url.appending("Finish Installation.app")
+    try mkdir(app.appending("Contents/MacOS"))
+    try mkdir(app.appending("Contents/Resources"))
+    let devRecord = Stage2Record(
+        version: 1,
+        vgid: "00000000-1111-2222-3333-444444444444",
+        prebootUUID: "00000000-1111-2222-3333-555555555555",
+        name: "Gravity Linux",
+        macOSPartitionUUID: "fixture-macOS",
+        partitions: [],
+        ready: true,
+        complete: false,
+        developerMode: true
+    )
+    try Stage2Launcher.configure(app: app, record: devRecord, board: J713.profile)
+    let fallbackURL = app.appending("Contents/Resources/\(Stage2Launcher.fallbackScriptName)")
+    let script = try String(contentsOf: fallbackURL, encoding: .utf8)
+    #expect(script.contains("DEVELOPER_MODE=\"1\""))
+    #expect(script.contains("/usr/sbin/nvram \"boot-args=$cur_args -v\""))
+    _ = try SystemCommands().run("/bin/sh", ["-n", fallbackURL.path], input: nil)
+}

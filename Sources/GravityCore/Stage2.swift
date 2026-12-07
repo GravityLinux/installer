@@ -65,16 +65,49 @@ struct Stage2Record: Codable, Sendable {
         developerMode = try c.decodeIfPresent(Bool.self, forKey: .developerMode)
     }
 }
+enum Stage2BootArgs {
+    static func existingBootArgs(in nvram: [String: Any]) -> String {
+        let value: String
+        if let bytes = nvram["boot-args"] as? Data {
+            value = String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+        } else {
+            value = string(nvram["boot-args"])
+        }
+        return value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Returns the updated `boot-args` string with `-v` appended, or `nil` if
+    /// `-v` is already present as a whitespace-delimited token.
+    static func addingVerbose(to existing: String) -> String? {
+        let trimmed = existing.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tokens = trimmed.split(whereSeparator: \.isWhitespace)
+        if tokens.contains("-v") { return nil }
+        return tokens.isEmpty ? "-v" : "\(trimmed) -v"
+    }
+
+    /// Ensures `-v` is present in NVRAM `boot-args` without modifying any other
+    /// arguments or NVRAM variables. If reading NVRAM fails, leaves NVRAM untouched
+    /// rather than risking clobbering existing `boot-args`.
+    static func ensureVerbose(commands: CommandRunning) {
+        guard let raw = try? commands.run("/usr/sbin/nvram", ["-xp"], input: nil),
+              let nvram = try? plist(raw) else { return }
+        guard let updated = addingVerbose(to: existingBootArgs(in: nvram)) else { return }
+        _ = try? commands.run("/usr/sbin/nvram", ["boot-args=\(updated)"], input: nil)
+    }
+}
+
 struct Stage2Context {
     let record: Stage2Record
     let configURL: URL
     let system: URL
     let board: BoardProfile
+    let developerMode: Bool
     var resources: URL { configURL.deletingLastPathComponent() }
     init(_ config: URL, boards: BoardRegistry = .builtIn, developer: Bool = false) throws {
         configURL = config.standardizedFileURL
         record = try JSONDecoder().decode(Stage2Record.self, from: Data(contentsOf: configURL))
-        board = try boards.savedProfile(id: record.boardProfileID, hardware: record.hardware, developer: developer || record.developerMode == true)
+        developerMode = developer || record.developerMode == true
+        board = try boards.savedProfile(id: record.boardProfileID, hardware: record.hardware, developer: developerMode)
         try require(record.version == 1 && UUID(uuidString: record.vgid) != nil && UUID(uuidString: record.prebootUUID) != nil, "Invalid stage2 volume identifiers")
         let resources = configURL.deletingLastPathComponent()
         try require(configURL.lastPathComponent == "stage2.json" && resources.lastPathComponent == "Resources" && resources.deletingLastPathComponent().lastPathComponent == "Contents", "Stage2 configuration must be inside the installed app bundle")
@@ -109,6 +142,9 @@ struct Stage2Context {
             let args = board.boot.registration.arguments(bootObject: resources.appending("boot.bin"), system: system)
             try commands.authenticated("/usr/bin/kmutil", args, credentials: credentials)
             events(InstallEvent(.finish))
+            if developerMode {
+                Stage2BootArgs.ensureVerbose(commands: commands)
+            }
             _ = try commands.run("/sbin/mount", ["-u", "-w", system.path], input: nil)
             // Restore SystemVersion.plist BEFORE removing .IAPhysicalMedia so a
             // failure between the two never leaves a stub missing both markers.
@@ -214,6 +250,7 @@ enum Stage2Launcher {
         PREBOOT_UUID="\(record.prebootUUID)"
         ENTRY_POINT="\(reg.entryPoint)"
         LOWEST_VADDR="\(reg.lowestVirtualAddress)"
+        DEVELOPER_MODE="\(record.developerMode == true ? "1" : "0")"
 
         res="$(cd "$(dirname "$0")" && pwd)"
         system_dir="$(cd "$res/../../.." && pwd)"
@@ -279,6 +316,30 @@ enum Stage2Launcher {
 
         echo
         echo "Wrapping up..."
+        if [ "$DEVELOPER_MODE" = "1" ]; then
+            nvram_status=0
+            nvram_out="$(/usr/sbin/nvram boot-args 2>&1)" || nvram_status=$?
+            if [ "$nvram_status" -eq 0 ]; then
+                cur_args="${nvram_out#boot-args	}"
+                cur_args="$(printf '%s' "$cur_args" | /usr/bin/tr -d '\\r\\n')"
+                has_v=0
+                for tok in $cur_args; do
+                    if [ "$tok" = "-v" ]; then
+                        has_v=1
+                        break
+                    fi
+                done
+                if [ "$has_v" -eq 0 ]; then
+                    if [ -n "$cur_args" ]; then
+                        /usr/sbin/nvram "boot-args=$cur_args -v" >/dev/null 2>&1 || true
+                    else
+                        /usr/sbin/nvram "boot-args=-v" >/dev/null 2>&1 || true
+                    fi
+                fi
+            elif printf '%s' "$nvram_out" | /usr/bin/grep -q 'data was not found'; then
+                /usr/sbin/nvram "boot-args=-v" >/dev/null 2>&1 || true
+            fi
+        fi
         /sbin/mount -u -w "$system_dir"
         if [ -e "$system_dir/System/Library/CoreServices/SystemVersion-disabled.plist" ]; then
             /bin/mv -f "$system_dir/System/Library/CoreServices/SystemVersion-disabled.plist" "$system_dir/System/Library/CoreServices/SystemVersion.plist"
