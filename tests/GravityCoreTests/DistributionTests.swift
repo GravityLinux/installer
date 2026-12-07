@@ -13,6 +13,7 @@ private final class DistributionFixture {
     let applications: URL
     let repository: URL
     let bootstrap: URL
+    let sudo: URL
     init() throws {
         temporary = try TemporaryDirectory(prefix: "gravity-distribution")
         root = temporary.url
@@ -21,6 +22,16 @@ private final class DistributionFixture {
         repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         bootstrap = repository.appending("scripts/bootstrap.sh")
         for dir in [server, package, capture, downloads, applications] { try mkdir(dir) }
+        // Stands in for sudo so tests never escalate for real, even on hosts with
+        // passwordless sudo: it records the command and refuses like sudo would.
+        sudo = root.appending("sudo")
+        try write(Data("""
+        #!/bin/sh
+        printf '%s\\n' "$*" >> "$CAPTURE_DIR/sudo"
+        echo 'sudo: a password is required' >&2
+        exit 1
+        """.utf8), to: sudo)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sudo.path)
         try copy(repository.appending("install.sh"), package.appending("install.sh"))
         try copy(repository.appending("install.sh"), package.appending("Gravity Installer.app/Contents/Resources/launch.sh"))
         try copy(repository.appending("scripts/gravity-installer"), package.appending("Gravity Installer.app/Contents/Resources/gravity-installer"))
@@ -60,8 +71,12 @@ private final class DistributionFixture {
         _ = try SystemCommands().run("/usr/bin/tar", ["-czf", archive.path, "-C", package.path, "."], input: nil)
         try write(Data("\(checksums(archive).sha256)  installer-fixture-v1.tar.gz\n".utf8), to: server.appending("installer-fixture-v1.tar.gz.sha256"))
     }
+    /// Commands the bootstrap tried to run through sudo, one per line.
+    var escalations: [String] {
+        ((try? String(contentsOf: capture.appending("sudo"), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    }
     var environment: [String] {
-        ["INSTALLER_BASE=\(server.absoluteString)", "INSTALLER_DATA=\(server.appending("installer_data.json").absoluteString)", "TMPDIR=\(downloads.path)", "CAPTURE_DIR=\(capture.path)", "GRAVITY_APPLICATIONS_DIR=\(applications.path)"]
+        ["INSTALLER_BASE=\(server.absoluteString)", "INSTALLER_DATA=\(server.appending("installer_data.json").absoluteString)", "TMPDIR=\(downloads.path)", "CAPTURE_DIR=\(capture.path)", "GRAVITY_APPLICATIONS_DIR=\(applications.path)", "GRAVITY_SUDO=\(sudo.path)"]
     }
 }
 
@@ -137,20 +152,13 @@ private final class DistributionFixture {
     defer { _ = try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: existingApp.path) }
 
     do {
-        // Fork so the child is never a process group leader, then setsid() to detach
-        // /dev/tty so real sudo rejects escalation immediately without prompting.
-        _ = try SystemCommands().run(
-            "/usr/bin/env",
-            fixture.environment + [
-                "/usr/bin/perl", "-MPOSIX=setsid", "-e",
-                "my $pid = fork(); die $! unless defined $pid; if ($pid) { waitpid($pid, 0); exit($? >> 8); } setsid() > 0 or die $!; exec '/bin/sh', '-s', '--', '--update'"
-            ],
-            input: Data(contentsOf: fixture.bootstrap)
-        )
+        _ = try SystemCommands().run("/usr/bin/env", fixture.environment + ["/bin/sh", "-s", "--", "--update"], input: Data(contentsOf: fixture.bootstrap))
         Issue.record("Expected bootstrap to escalate via sudo when existing app is read-only")
     } catch {
         #expect(error.localizedDescription.contains("sudo:"))
     }
+    #expect(fixture.escalations.count == 1)
+    #expect(fixture.escalations.first?.contains("--deploy-app \(existingApp.path)") == true)
     #expect(try String(contentsOf: existingApp.appending("Contents/Info.plist")) == "locked")
 }
 @Test func productionBootstrapMatchesGenericBootstrapExceptDefaultURL() throws {
@@ -190,15 +198,13 @@ private final class DistributionFixture {
     do {
         _ = try SystemCommands().run(
             "/usr/bin/env",
-            fixture.environment + [
-                "GRAVITY_BIN_DIR=\(roBinDir.path)",
-                "/usr/bin/perl", "-MPOSIX=setsid", "-e",
-                "my $pid = fork(); die $! unless defined $pid; if ($pid) { waitpid($pid, 0); exit($? >> 8); } setsid() > 0 or die $!; exec '/bin/sh', '-s', '--', '--update'"
-            ],
+            fixture.environment + ["GRAVITY_BIN_DIR=\(roBinDir.path)", "/bin/sh", "-s", "--", "--update"],
             input: Data(contentsOf: fixture.bootstrap)
         )
         Issue.record("Expected bootstrap to escalate via sudo when bin dir is read-only")
     } catch {
         #expect(error.localizedDescription.contains("sudo:"))
     }
+    #expect(fixture.escalations == ["mkdir -p \(roBinDir.path)"])
+    #expect(!fm.fileExists(atPath: roBinDir.appending("gravity-installer").path))
 }

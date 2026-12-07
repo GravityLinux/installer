@@ -18,6 +18,7 @@ if true; then
 
     installer_channel=${INSTALLER_CHANNEL:-stable}
     installer_applications=${GRAVITY_APPLICATIONS_DIR:-/Applications}
+    installer_sudo=${GRAVITY_SUDO:-sudo}
     installer_app="$installer_applications/Gravity Installer.app"
     installer_update_only=0
     installer_force=0
@@ -93,7 +94,7 @@ if true; then
             --installer-base "$INSTALLER_BASE" --latest-url "$VERSION_FLAG" --catalog "$INSTALLER_DATA" --repository "$REPO_BASE" \
             "$installer_deploy_flag" > deployment.json
     else
-        sudo "$installer_source" --deploy-app "$installer_app" --expected-release "$installer_version" --update-channel "$installer_channel" \
+        "$installer_sudo" "$installer_source" --deploy-app "$installer_app" --expected-release "$installer_version" --update-channel "$installer_channel" \
             --installer-base "$INSTALLER_BASE" --latest-url "$VERSION_FLAG" --catalog "$INSTALLER_DATA" --repository "$REPO_BASE" \
             "$installer_deploy_flag" > deployment.json
     fi
@@ -114,8 +115,8 @@ if true; then
             mkdir -p "$installer_bin_dir"
             /usr/bin/install -m 0755 "$installer_cli_src" "$installer_bin_dir/gravity-installer"
         else
-            sudo mkdir -p "$installer_bin_dir"
-            sudo /usr/bin/install -m 0755 "$installer_cli_src" "$installer_bin_dir/gravity-installer"
+            "$installer_sudo" mkdir -p "$installer_bin_dir"
+            "$installer_sudo" /usr/bin/install -m 0755 "$installer_cli_src" "$installer_bin_dir/gravity-installer"
         fi
     fi
     cd /
