@@ -77,6 +77,7 @@ private final class MultiContainerDiskCommands: CommandRunning, @unchecked Senda
     var erasedVolumes: [String] = []
     var resizedContainers: [(String, String)] = []
     var hasEFI = false
+    var hasLinuxPartitions = false
 
     init(root: URL) { self.root = root }
 
@@ -115,7 +116,12 @@ private final class MultiContainerDiskCommands: CommandRunning, @unchecked Senda
                 ["DeviceIdentifier": "disk0s3", "Content": "Apple_APFS"]
             ]
             if hasEFI { partEntries.append(["DeviceIdentifier": "disk0s4", "Content": "EFI"]) }
-            if includeSecondaryUnmountedMacOS { partEntries.append(["DeviceIdentifier": "disk0s5", "Content": "Apple_APFS"]) }
+            if hasLinuxPartitions {
+                partEntries.append(["DeviceIdentifier": "disk0s5", "Content": "Linux Filesystem"])
+                partEntries.append(["DeviceIdentifier": "disk0s6", "Content": "Linux"])
+            }
+            let secondaryMacDev = hasLinuxPartitions ? "disk0s7" : "disk0s5"
+            if includeSecondaryUnmountedMacOS { partEntries.append(["DeviceIdentifier": secondaryMacDev, "Content": "Apple_APFS"]) }
 
             var containers: [[String: Any]] = [
                 [
@@ -147,7 +153,7 @@ private final class MultiContainerDiskCommands: CommandRunning, @unchecked Senda
             if includeSecondaryUnmountedMacOS {
                 containers.append([
                     "ContainerReference": "disk5",
-                    "DesignatedPhysicalStore": "disk0s5",
+                    "DesignatedPhysicalStore": secondaryMacDev,
                     "CapacityCeiling": Int64(80_000_000_000),
                     "CapacityFree": Int64(50_000_000_000),
                     "Volumes": [
@@ -193,7 +199,15 @@ private final class MultiContainerDiskCommands: CommandRunning, @unchecked Senda
             case ["info", "-plist", "disk0s4"]:
                 plistObj = ["DeviceIdentifier": "disk0s4", "PartitionMapPartitionOffset": Int64(403_000_020_480), "Size": Int64(524_288_000), "Content": "EFI", "DiskUUID": efiPartUUID]
             case ["info", "-plist", "disk0s5"]:
-                plistObj = ["DeviceIdentifier": "disk0s5", "PartitionMapPartitionOffset": Int64(403_524_308_480), "Size": Int64(80_000_000_000), "Content": "Apple_APFS", "DiskUUID": "sec-macos"]
+                if hasLinuxPartitions {
+                    plistObj = ["DeviceIdentifier": "disk0s5", "PartitionMapPartitionOffset": Int64(403_524_308_480), "Size": Int64(1_073_741_824), "Content": "Linux Filesystem", "DiskUUID": "DDDD4444-0000-0000-0000-000000000004"]
+                } else {
+                    plistObj = ["DeviceIdentifier": "disk0s5", "PartitionMapPartitionOffset": Int64(403_524_308_480), "Size": Int64(80_000_000_000), "Content": "Apple_APFS", "DiskUUID": "sec-macos"]
+                }
+            case ["info", "-plist", "disk0s6"]:
+                plistObj = ["DeviceIdentifier": "disk0s6", "PartitionMapPartitionOffset": Int64(404_598_050_304), "Size": Int64(40_000_000_000), "Content": "Linux", "DiskUUID": "EEEE5555-0000-0000-0000-000000000005"]
+            case ["info", "-plist", "disk0s7"]:
+                plistObj = ["DeviceIdentifier": "disk0s7", "PartitionMapPartitionOffset": Int64(444_598_050_304), "Size": Int64(50_000_000_000), "Content": "Apple_APFS", "DiskUUID": "sec-macos"]
             case ["info", "-plist", "disk3s1"]: plistObj = ["MountPoint": root.appending("System").path]
             case ["info", "-plist", "disk3s2"]: plistObj = ["MountPoint": root.appending("Data").path]
             case ["info", "-plist", "disk3s3"]: plistObj = ["MountPoint": root.appending("Preboot").path]
@@ -328,6 +342,84 @@ private func makeMultiFixture() throws -> (TemporaryDirectory, MultiContainerDis
     var tampered = partialRecord
     tampered.partitions[0] = SavedPartition(DiskPartition(name: "disk0s2", offset: 0, size: 400_000_000_000, free: false, type: "Apple_APFS", uuid: commands.macPartUUID))
     try write(JSONEncoder().encode(tampered), to: resources.appending("stage2.json"))
+    await #expect(throws: (any Error).self) {
+        _ = try await engine.planMaintenance(installationID: commands.stubVGID, operation: .uninstall)
+    }
+}
+
+@Test func legacyInstallWithoutStage2JSONUsesDynamicUninstallDiscovery() async throws {
+    let (temp, commands, registry) = try makeMultiFixture()
+    commands.stubMounted = true
+    commands.hasEFI = true
+    commands.hasLinuxPartitions = true
+    commands.includeSecondaryUnmountedMacOS = true
+
+    let resources = temp.url.appending("StubSystem/Finish Installation.app/Contents/Resources")
+    let baseStage1 = Data("HEADER".utf8) + Data("STACKBOT".utf8)
+    let validBoot = try BootObject.build(baseStage1, variables: [
+        "chosen.gravity,efi-system-partition=\(commands.efiPartUUID.lowercased())",
+        "chainload=\(commands.efiPartUUID.lowercased());m1n1/boot.bin"
+    ])
+    try write(validBoot, to: resources.appending("boot.bin"))
+
+    let engine = InstallerEngine(configuration: EngineConfiguration(resourceDirectory: temp.url), commands: commands, boards: registry)
+
+    // 1. Legacy install with NO stage2.json: dynamically discovers [stub, EFI, Linux /boot, Linux /]
+    //    and stops before the secondary Apple_APFS container (disk0s7).
+    let info = try await engine.inspect()
+    let existing = try #require(info.existing.first)
+    #expect(existing.isIncomplete == false)
+    #expect(existing.canUninstall && existing.canRepair && existing.canUpgrade)
+    #expect(try await engine.plannedUninstallPartitionNames(installationID: commands.stubVGID) == ["disk0s3", "disk0s4", "disk0s5", "disk0s6"])
+    #expect((try await engine.planMaintenance(installationID: commands.stubVGID, operation: .uninstall)).operation == .uninstall)
+    #expect((try await engine.planMaintenance(installationID: commands.stubVGID, operation: .repair)).operation == .repair)
+    #expect((try await engine.planMaintenance(installationID: commands.stubVGID, operation: .upgrade)).operation == .upgrade)
+
+    // Unmounted stub (normal post-reboot state) also plans legacy uninstall dynamically.
+    commands.stubMounted = false
+    #expect(try await engine.plannedUninstallPartitionNames(installationID: commands.stubVGID) == ["disk0s3", "disk0s4", "disk0s5", "disk0s6"])
+    commands.stubMounted = true
+
+    // 2. Legacy install after Repair/Upgrade (stage2.json with managedLayout == false, empty partitions).
+    let legacyRecord = Stage2Record(
+        version: 1,
+        vgid: commands.stubVGID,
+        prebootUUID: "33333333-3333-3333-3333-333333333333",
+        name: "Gravity Linux",
+        macOSPartitionUUID: commands.macPartUUID,
+        partitions: [],
+        ready: true,
+        complete: true,
+        managedLayout: false
+    )
+    try write(JSONEncoder().encode(legacyRecord), to: resources.appending("stage2.json"))
+    let afterRepairInfo = try await engine.inspect()
+    #expect(try #require(afterRepairInfo.existing.first).canUninstall == true)
+    #expect(try await engine.plannedUninstallPartitionNames(installationID: commands.stubVGID) == ["disk0s3", "disk0s4", "disk0s5", "disk0s6"])
+    try FileManager.default.removeItem(at: resources.appending("stage2.json"))
+
+    // 3. Bootloader-only legacy install (no EFI variable in boot.bin): only removes the stub partition.
+    let bootloaderOnly = try BootObject.build(baseStage1, variables: [])
+    try write(bootloaderOnly, to: resources.appending("boot.bin"))
+    #expect(try await engine.plannedUninstallPartitionNames(installationID: commands.stubVGID) == ["disk0s3"])
+
+    // 4. Mismatched EFI UUID in boot.bin must refuse automatic uninstall.
+    let mismatchedBoot = try BootObject.build(baseStage1, variables: [
+        "chosen.gravity,efi-system-partition=99999999-9999-9999-9999-999999999999"
+    ])
+    try write(mismatchedBoot, to: resources.appending("boot.bin"))
+    let mismatchedInfo = try await engine.inspect()
+    let mismatchedExisting = try #require(mismatchedInfo.existing.first)
+    #expect(mismatchedExisting.canUninstall == false)
+    #expect(mismatchedExisting.canRepair && mismatchedExisting.canUpgrade)
+    await #expect(throws: (any Error).self) {
+        _ = try await engine.planMaintenance(installationID: commands.stubVGID, operation: .uninstall)
+    }
+
+    // 5. Corrupt boot.bin without STACKBOT must refuse automatic uninstall.
+    try write(Data("not-a-boot-object".utf8), to: resources.appending("boot.bin"))
+    let corruptInfo = try await engine.inspect()
+    #expect(try #require(corruptInfo.existing.first).canUninstall == false)
     await #expect(throws: (any Error).self) {
         _ = try await engine.planMaintenance(installationID: commands.stubVGID, operation: .uninstall)
     }

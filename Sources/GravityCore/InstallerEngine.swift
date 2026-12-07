@@ -48,6 +48,9 @@ public actor InstallerEngine {
         return try await planMaintenance(installationID: installationID, operation: op)
     }
     public func maintain(planID: String, credentials: Credentials) async throws { try await perform { try $0.maintain(planID: planID, credentials: credentials) } }
+    internal func plannedUninstallPartitionNames(installationID: String) async throws -> [String] {
+        try await perform { try $0.plannedUninstallPartitionNames(installationID: installationID) }
+    }
     public func collectHandoffBundle(destination: URL, ipsw: URL? = nil) async throws { try await perform { try $0.collectHandoffBundle(destination: destination, ipsw: ipsw) } }
     public func rebuildFirmware(source: URL, destination: URL, boardID: String? = nil) async throws {
         try await perform { try $0.rebuildFirmware(source: source, destination: destination, boardID: boardID) }
@@ -204,7 +207,14 @@ private final class EngineState: @unchecked Sendable {
                 let record = try? JSONDecoder().decode(Stage2Record.self, from: Data(contentsOf: recordURL))
                 guard hasBoot || record != nil else { return nil }
                 let isIncomplete = record.map { !$0.ready } ?? false
-                let canUninstall = (record?.managedLayout == true) && (record?.vgid == os.vgid) && !(record?.partitions.isEmpty ?? true) && isAdjacentStub(os, scan: scan)
+                let canUninstall: Bool
+                if let record, record.managedLayout {
+                    canUninstall = (record.vgid == os.vgid) && !record.partitions.isEmpty && isAdjacentStub(os, scan: scan)
+                } else {
+                    let validLegacyRecord = record.map { $0.version == 1 && $0.vgid == os.vgid } ?? true
+                    canUninstall = !isIncomplete && hasBoot && validLegacyRecord && isAdjacentStub(os, scan: scan) &&
+                        ((try? dynamicUninstallPartitions(os, resources: resources, scan: scan)) != nil)
+                }
                 let canRepair = !isIncomplete && hasBoot
                 let canUpgrade = !isIncomplete && hasBoot
                 let needsFinalization = !isIncomplete && (record.map { !$0.complete } ?? !os.registered)
@@ -682,6 +692,7 @@ private final class EngineState: @unchecked Sendable {
                 _ = try uninstallPartitions(os, resources: resources, scan: scan)
             } else {
                 try require(record?.ready != false, "This incomplete installation cannot be repaired or upgraded; uninstall it first.")
+                try require(fm.fileExists(atPath: resources.appending("boot.bin").path), "The installed boot object is missing; uninstall this installation first.")
             }
         } else if operation == .uninstall {
             try require(isAdjacentStub(os, scan: scan), "Only an adjacent, unchanged installation can be removed automatically")
@@ -699,9 +710,86 @@ private final class EngineState: @unchecked Sendable {
         maintenancePlans.removeAll(); maintenancePlans[plan.id] = plan; return plan
     }
 
+    func plannedUninstallPartitionNames(installationID: String) throws -> [String] {
+        let scan = try scan(readOnly: true)
+        guard let os = scan.systems.first(where: { $0.vgid == installationID && $0.stub }) else { throw InstallerError("Installation not found") }
+        var temporaryMount = false
+        var resources = os.resources
+        if resources == nil, let mounted = try? scan.disk.mountReadOnly(os.systemDevice) {
+            temporaryMount = true
+            resources = mounted.appending("Finish Installation.app/Contents/Resources")
+        }
+        defer {
+            if temporaryMount { _ = try? scan.disk.action(["unmount", os.systemDevice]) }
+        }
+        return try uninstallPartitions(os, resources: resources, scan: scan).map(\.name)
+    }
+
+    private func bootEFIUUID(in bootData: Data) throws -> String? {
+        let vars = try BootObject.variables(bootData)
+        for entry in vars {
+            for prefix in ["chosen.gravity,efi-system-partition=", "chosen.asahi,efi-system-partition="] {
+                if entry.hasPrefix(prefix) {
+                    let value = String(entry.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if UUID(uuidString: value) != nil { return value }
+                }
+            }
+        }
+        for entry in vars where entry.hasPrefix("chainload=") {
+            let value = String(entry.dropFirst("chainload=".count)).split(separator: ";", maxSplits: 1).first.map(String.init) ?? ""
+            if UUID(uuidString: value) != nil { return value }
+        }
+        return nil
+    }
+
+    /// Dynamically discovers partitions for legacy installations (created before
+    /// `stage2.json` existed, or repaired with `managedLayout == false`) by
+    /// verifying adjacency to macOS and matching `boot.bin`'s EFI UUID.
+    private func dynamicUninstallPartitions(_ os: InstalledOS, resources: URL, scan: Scan) throws -> [DiskPartition] {
+        let ordered = scan.partitions.filter { !$0.free }
+        guard let macIndex = ordered.firstIndex(where: { $0.uuid == scan.current.partition.uuid }),
+              let start = ordered.firstIndex(where: { $0.uuid == os.partition.uuid }),
+              start == macIndex + 1 else {
+            throw InstallerError("Only an adjacent, unchanged installation can be removed automatically")
+        }
+        let bootURL = resources.appending("boot.bin")
+        guard fm.fileExists(atPath: bootURL.path) else {
+            throw InstallerError("Uninstall could not verify the legacy installation boot object")
+        }
+        let efiUUID = try bootEFIUUID(in: try Data(contentsOf: bootURL))
+        var selected: [DiskPartition] = [ordered[start]]
+        if let efiUUID {
+            let efiIndex = start + 1
+            guard ordered.indices.contains(efiIndex),
+                  ordered[efiIndex].type == "EFI",
+                  ordered[efiIndex].uuid.caseInsensitiveCompare(efiUUID) == .orderedSame else {
+                throw InstallerError("The EFI partition adjacent to \(os.label) does not match its boot configuration; automatic uninstall cannot continue")
+            }
+            selected.append(ordered[efiIndex])
+            var cursor = efiIndex + 1
+            while ordered.indices.contains(cursor), ["Linux Filesystem", "Linux"].contains(ordered[cursor].type) {
+                selected.append(ordered[cursor])
+                cursor += 1
+            }
+        }
+        try require(
+            selected.allSatisfy { !$0.uuid.isEmpty && $0.uuid != scan.current.partition.uuid && $0.type != "Apple_APFS_ISC" },
+            "Invalid dynamically discovered installation partitions"
+        )
+        return selected
+    }
+
     private func uninstallPartitions(_ os: InstalledOS, resources: URL?, scan: Scan) throws -> [DiskPartition] {
         guard let resources else { throw InstallerError("Startup system volume is not mounted") }
-        let record = try JSONDecoder().decode(Stage2Record.self, from: Data(contentsOf: resources.appending("stage2.json")))
+        let recordURL = resources.appending("stage2.json")
+        guard fm.fileExists(atPath: recordURL.path) else {
+            return try dynamicUninstallPartitions(os, resources: resources, scan: scan)
+        }
+        let record = try JSONDecoder().decode(Stage2Record.self, from: Data(contentsOf: recordURL))
+        if !record.managedLayout {
+            try require(record.version == 1 && record.vgid == os.vgid, "Invalid installation record")
+            return try dynamicUninstallPartitions(os, resources: resources, scan: scan)
+        }
         try require(
             record.version == 1 && record.managedLayout && record.vgid == os.vgid &&
             record.macOSPartitionUUID == scan.current.partition.uuid && !record.partitions.isEmpty,
