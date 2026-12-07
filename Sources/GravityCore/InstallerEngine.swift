@@ -555,6 +555,12 @@ private final class EngineState: @unchecked Sendable {
             }
             let firmware = try template.layout.contains { $0.copy_firmware == true } ? stub.collectFirmware(os) : nil
             var idata: [URL] = []
+            var mountedPartitions: [String] = []
+            func mountPartition(_ name: String) throws -> URL {
+                let url = try fresh.disk.mount(name)
+                if !mountedPartitions.contains(name) { mountedPartitions.append(name) }
+                return url
+            }
             if let icon = template.icon { try archive?.extract(icon, to: systemVolume.appending(".VolumeIcon.icns")) }
             for (partition, part) in zip(template.layout, parts) {
                 if let image = partition.image, let archive {
@@ -567,15 +573,15 @@ private final class EngineState: @unchecked Sendable {
                     try writer.finish()
                 }
                 if let source = partition.source, let archive {
-                    events(InstallEvent(.systemFiles, detail: partition.name)); try archive.extractTree(source, to: fresh.disk.mount(part.name))
+                    events(InstallEvent(.systemFiles, detail: partition.name)); try archive.extractTree(source, to: mountPartition(part.name))
                 }
-                if partition.copy_firmware == true, let firmware { try copy(firmware, fresh.disk.mount(part.name).appending("vendorfw")) }
-                if partition.copy_installer_data == true { let dest = try fresh.disk.mount(part.name).appending("gravity"); try mkdir(dest); idata.append(dest) }
+                if partition.copy_firmware == true, let firmware { try copy(firmware, mountPartition(part.name).appending("vendorfw")) }
+                if partition.copy_installer_data == true { let dest = try mountPartition(part.name).appending("gravity"); try mkdir(dest); idata.append(dest) }
             }
             let efi = parts.first { $0.type == "EFI" }
             if !stagedExtras.isEmpty, template.mode != .bootloader {
                 guard let efi else { throw InstallerError("Additional files require an EFI partition") }
-                let dest = try fresh.disk.mount(efi.name).appending("gravity/extras"); try mkdir(dest)
+                let dest = try mountPartition(efi.name).appending("gravity/extras"); try mkdir(dest)
                 for (stagedURL, filename) in stagedExtras {
                     events(InstallEvent(.extras, detail: filename))
                     try copy(stagedURL, dest.appending(filename))
@@ -596,6 +602,14 @@ private final class EngineState: @unchecked Sendable {
             record = finishedRecord; try write(JSONEncoder().encode(record), to: stage2)
             try prepareBoot(os, credentials: credentials, recovery: false)
             for dest in idata { if let url = log.url { try? copy(url, dest.appending("installer.log")) } }
+            // Flush all dirty buffers and cleanly unmount newly written partitions
+            // (notably the FAT32 EFI partition) so even a forced power-off into 1TR
+            // cannot leave m1n1/boot.bin or FAT metadata unflushed.
+            sync()
+            for partName in mountedPartitions {
+                fresh.disk.unmountCleanly(partName)
+            }
+            sync()
             events(InstallEvent(.restart, fraction: 1))
         } catch {
             throw InstallerError(describeFailure(error), didBeginMutation: didBeginMutation)

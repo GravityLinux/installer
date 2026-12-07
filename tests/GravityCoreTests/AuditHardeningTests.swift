@@ -895,3 +895,34 @@ private final class RedirectToHTTPProtocol: URLProtocol, @unchecked Sendable {
         #expect(!error.localizedDescription.contains("SuperSecretPassword123"))
     }
 }
+
+private final class UnmountTestCommands: CommandRunning, @unchecked Sendable {
+    var failCleanUnmounts = 0
+    var calls: [[String]] = []
+    func run(_ executable: String, _ arguments: [String], input: Data?) throws -> Data {
+        guard executable == "/usr/sbin/diskutil" else { throw InstallerError("Unexpected command \(executable)") }
+        calls.append(arguments)
+        if arguments.first == "unmount", arguments.count == 2, failCleanUnmounts > 0 {
+            failCleanUnmounts -= 1
+            throw InstallerError("Volume busy")
+        }
+        return Data()
+    }
+    func authenticated(_ executable: String, _ arguments: [String], credentials: Credentials) throws {}
+}
+
+@Test func diskManagerUnmountCleanlyRetriesBeforeForceFallback() {
+    let clean = UnmountTestCommands()
+    DiskManager(commands: clean).unmountCleanly("disk0s4", retryDelay: 0)
+    #expect(clean.calls == [["unmount", "disk0s4"]])
+
+    let transient = UnmountTestCommands()
+    transient.failCleanUnmounts = 1
+    DiskManager(commands: transient).unmountCleanly("disk0s4", retryDelay: 0)
+    #expect(transient.calls == [["unmount", "disk0s4"], ["unmount", "disk0s4"]])
+
+    let stuck = UnmountTestCommands()
+    stuck.failCleanUnmounts = 5
+    DiskManager(commands: stuck).unmountCleanly("disk0s4", retryDelay: 0)
+    #expect(stuck.calls == [["unmount", "disk0s4"], ["unmount", "disk0s4"], ["unmount", "force", "disk0s4"]])
+}

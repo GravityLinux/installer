@@ -165,8 +165,17 @@ final class DiskManager {
         _ = try action(["mount", name]); let info = try get(["info", "-plist", name]); let path = string(info["MountPoint"])
         try require(!path.isEmpty, "No mount point for \(name)"); return URL(fileURLWithPath: path)
     }
+    func unmount(_ name: String) throws {
+        _ = try action(["unmount", name])
+    }
     func unmountForce(_ name: String) {
         _ = try? action(["unmount", "force", name])
+    }
+    func unmountCleanly(_ name: String, retryDelay: TimeInterval = 0.25) {
+        if (try? unmount(name)) != nil { return }
+        if retryDelay > 0 { Thread.sleep(forTimeInterval: retryDelay) }
+        if (try? unmount(name)) != nil { return }
+        unmountForce(name)
     }
     func mountReadOnly(_ name: String) throws -> URL {
         _ = try action(["mount", "readOnly", name]); let info = try get(["info", "-plist", name]); let path = string(info["MountPoint"])
