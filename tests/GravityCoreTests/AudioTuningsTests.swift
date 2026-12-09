@@ -61,3 +61,28 @@ import Testing
     let tree: [[String: Any]] = [["IORegistryEntryName": "audio", "acoustic-id": Data([36, 0, 0, 0])]]
     #expect(throws: InstallerError.self) { try AudioTunings.validate(deviceTree: tree, host: host) }
 }
+
+@Test func audioTuningsRequiresPropstripReferencedFiles() throws {
+    let temp = try TemporaryDirectory(prefix: "gravity-audio-propstrip")
+    let host = temp.url.appending("host")
+    let aidRoot = host.appending("System/Library/Audio/Tunings/AID37")
+    try write(Data("graph".utf8), to: aidRoot.appending("DSP/Graphs/builtin_speaker_out.dspg"))
+    try write(Data("strip".utf8), to: aidRoot.appending("DSP/Strips/builtin_speaker_out_general.austrip"))
+    let propstrip: [String: Any] = [
+        "Boxes": [[
+            "Name": "LSM",
+            "Properties": [[
+                "Number": 6632,
+                "Path": "/System/Library/Audio/Tunings/AID37/DSP/Strips/aid37-aufx-flow-appl.plist"
+            ]]
+        ]]
+    ]
+    let propData = try PropertyListSerialization.data(fromPropertyList: propstrip, format: .xml, options: 0)
+    try write(propData, to: aidRoot.appending("DSP/Strips/builtin_speaker_out_general.propstrip"))
+
+    let tree: [[String: Any]] = [["IORegistryEntryName": "audio", "acoustic-id": Data([37, 0, 0, 0])]]
+    #expect(throws: InstallerError.self) { try AudioTunings.validate(deviceTree: tree, host: host) }
+
+    try write(Data("flow".utf8), to: aidRoot.appending("DSP/Strips/aid37-aufx-flow-appl.plist"))
+    try AudioTunings.validate(deviceTree: tree, host: host)
+}

@@ -93,6 +93,28 @@ enum AudioTunings {
         for required in requiredRelativeFiles {
             try require(relativeSet.contains(required), "Missing required \(aid) speaker tuning file: \(required)")
         }
+        let propstripRelative = "DSP/Strips/builtin_speaker_out_general.propstrip"
+        if let dspgEntry = files.first(where: { $0.relative == "DSP/Graphs/builtin_speaker_out.dspg" }),
+           let dspgText = String(data: dspgEntry.data, encoding: .utf8),
+           dspgText.contains("spp3") || dspgText.contains("lsm2") {
+            try require(relativeSet.contains(propstripRelative), "Missing required \(aid) speaker propstrip: \(propstripRelative)")
+        }
+        if let propEntry = files.first(where: { $0.relative == propstripRelative }) {
+            guard let plist = try PropertyListSerialization.propertyList(from: propEntry.data, format: nil) as? [String: Any] else {
+                throw InstallerError("Invalid \(aid) speaker propstrip plist")
+            }
+            for box in plist["Boxes"] as? [[String: Any]] ?? [] {
+                for prop in box["Properties"] as? [[String: Any]] ?? [] {
+                    if let rawPath = prop["Path"] as? String, !rawPath.isEmpty {
+                        let baseName = URL(fileURLWithPath: rawPath).lastPathComponent
+                        try require(
+                            relativeSet.contains("DSP/Strips/\(baseName)") || relativeSet.contains("DSP/Graphs/\(baseName)"),
+                            "Missing required \(aid) propstrip-referenced file: \(baseName)"
+                        )
+                    }
+                }
+            }
+        }
         return files.sorted { $0.relative < $1.relative }
     }
 
