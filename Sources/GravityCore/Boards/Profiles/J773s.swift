@@ -8,9 +8,8 @@ enum J773s {
         minimumMacOS: "26.5", minimumSystemFirmware: "26.6.2", restore: QualifiedRestore.v26_6_2,
         firmwareMachine: "j773s",
         firmware: M4Firmware(board: "j773s", radio: BroadcomRadioFirmware(module: "sakhalin"), trackpad: false, collectFactoryCalibration: true),
-        presentation: BoardPresentation(marketingName: "Mac mini with M4 Pro", symbol: "macmini", status: "Untested",
-            notes: "Untested on hardware.",
+        presentation: BoardPresentation(marketingName: "Mac mini with M4 Pro", symbol: "macmini", status: "Alpha",
+            notes: "",
             powerButtonHelp: "On your Mac mini, the power button is on the bottom, near the back-left corner.",
-            postInstallNote: "Installation and hardware behavior have not been tested on this board."),
-        availability: .developer)
+            postInstallNote: "This is an alpha release and has not been extensively tested yet. Expect rough edges and report any issues you run into."))
 }
