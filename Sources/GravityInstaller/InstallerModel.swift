@@ -104,6 +104,10 @@ enum FailureOperation: Sendable { case inspect, install, repair, upgrade, uninst
     }
 
     var allowsUsernameEditing: Bool { launch.configuration.allowsUsernameEditing }
+    var validOwnerAccounts: [AdministratorAccount] {
+        let source = stage2?.administrators ?? inspection?.administratorAccounts ?? []
+        return source.filter(\.volumeOwner)
+    }
     var target: StorageTarget? { inspection?.targets.first { $0.id == targetID } }
     var software: Software? { inspection?.software.first { $0.id == softwareID } }
     var board: BoardPresentation? { inspection?.board ?? stage2?.board }
@@ -170,6 +174,7 @@ enum FailureOperation: Sendable { case inspect, install, repair, upgrade, uninst
             _ = try await engine.checkBoardSupport()
             if launch.configuration.stage2URL != nil {
                 let status = try await engine.stage2Status(); stage2 = status; volumeName = status.name
+                if !status.administrator.isEmpty { username = status.administrator }
                 if status.developerMode && (!developer || !developerOptions.allowUnsupportedMacs) {
                     developer = true; developerOptions.allowUnsupportedMacs = true; createEngine()
                 }

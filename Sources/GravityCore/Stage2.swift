@@ -16,9 +16,11 @@ struct Stage2Record: Codable, Sendable {
     var boardProfileID: String? = nil
     var hardware: HardwareIdentity? = nil
     var developerMode: Bool? = nil
+    var administrator: String? = nil
+    var administrators: [AdministratorAccount]? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case version, vgid, prebootUUID, name, macOSPartitionUUID, partitions, ready, complete, managedLayout, boardProfileID, hardware, developerMode
+        case version, vgid, prebootUUID, name, macOSPartitionUUID, partitions, ready, complete, managedLayout, boardProfileID, hardware, developerMode, administrator, administrators
     }
 
     init(
@@ -33,7 +35,9 @@ struct Stage2Record: Codable, Sendable {
         managedLayout: Bool = true,
         boardProfileID: String? = nil,
         hardware: HardwareIdentity? = nil,
-        developerMode: Bool? = nil
+        developerMode: Bool? = nil,
+        administrator: String? = nil,
+        administrators: [AdministratorAccount]? = nil
     ) {
         self.version = version
         self.vgid = vgid
@@ -47,6 +51,8 @@ struct Stage2Record: Codable, Sendable {
         self.boardProfileID = boardProfileID
         self.hardware = hardware
         self.developerMode = developerMode
+        self.administrator = administrator
+        self.administrators = administrators
     }
 
     init(from decoder: Decoder) throws {
@@ -63,6 +69,8 @@ struct Stage2Record: Codable, Sendable {
         boardProfileID = try c.decodeIfPresent(String.self, forKey: .boardProfileID)
         hardware = try c.decodeIfPresent(HardwareIdentity.self, forKey: .hardware)
         developerMode = try c.decodeIfPresent(Bool.self, forKey: .developerMode)
+        administrator = try c.decodeIfPresent(String.self, forKey: .administrator)
+        administrators = try c.decodeIfPresent([AdministratorAccount].self, forKey: .administrators)
     }
 }
 enum Stage2BootArgs {
@@ -117,18 +125,56 @@ struct Stage2Context {
     func status(commands: CommandRunning) throws -> String {
         String(decoding: try commands.run("/usr/bin/bputil", ["-d", "-v", record.vgid], input: nil), as: UTF8.self)
     }
+    func ownerAccounts(commands: CommandRunning) -> [AdministratorAccount] {
+        ownerAccountsWithSource(commands: commands).accounts
+    }
+    func ownerAccountsWithSource(commands: CommandRunning) -> (accounts: [AdministratorAccount], source: String) {
+        if let saved = record.administrators, !saved.isEmpty { return (saved, "stage2.json") }
+        let directPreboot = URL(fileURLWithPath: "/System/Volumes/Preboot/\(record.vgid)/var/db/AdminUserRecoveryInfo.plist")
+        if let info = try? plist(directPreboot) {
+            let parsed = MachineOwner.parseRecoveryInfo(info, volumeOwnerUUIDs: nil)
+            if !parsed.isEmpty { return (parsed, "preboot-direct") }
+        }
+        if let raw = try? commands.run("/usr/sbin/diskutil", ["info", "-plist", record.prebootUUID], input: nil),
+           let infoPlist = try? plist(raw) {
+            let mountPoint = string(infoPlist["MountPoint"])
+            if !mountPoint.isEmpty {
+                let url = URL(fileURLWithPath: mountPoint).appending("\(record.vgid)/var/db/AdminUserRecoveryInfo.plist")
+                if let info = try? plist(url) {
+                    let parsed = MachineOwner.parseRecoveryInfo(info, volumeOwnerUUIDs: nil)
+                    if !parsed.isEmpty { return (parsed, "preboot-mount") }
+                }
+            }
+        }
+        if let admin = record.administrator, !admin.isEmpty {
+            return ([AdministratorAccount(username: admin)], "legacy-admin")
+        }
+        return ([], "none")
+    }
+    func defaultAdministrator(accounts: [AdministratorAccount]) -> String {
+        let validOwners = accounts.filter(\.volumeOwner)
+        if let saved = record.administrator, validOwners.contains(where: { $0.username == saved }) {
+            return saved
+        }
+        return validOwners.first?.username ?? record.administrator ?? ""
+    }
     func validate(commands: CommandRunning) throws {
         try require(record.ready, "The first installation stage is incomplete; finalization cannot continue")
         let policy = try status(commands: commands)
         try require(policy.contains(": Paired"), "Start the recovery environment paired with \(record.name). Shut down and choose \(record.name) in startup options.")
         try require(MacSystem.environment(policy) == "one true recoveryOS", "Hold the power button continuously from power off until startup options appear. Finalization requires One True Recovery (1TR).")
     }
-    func finalize(commands: CommandRunning, credentials: Credentials, events: EventSink) throws {
+    func finalize(commands: CommandRunning, credentials: Credentials, events: EventSink, note: ((String, [(String, String)]) -> Void)? = nil) throws {
         events(InstallEvent(.check1TR)); try validate(commands: commands)
-        try require(!credentials.username.isEmpty && !credentials.password.isEmpty, "Enter a macOS administrator login")
+        let (accounts, source) = ownerAccountsWithSource(commands: commands)
+        let validOwners = accounts.filter(\.volumeOwner).count
+        note?("stage2-auth-preflight", [("source", source), ("records", "\(accounts.count)"), ("owners", "\(validOwners)")])
+        try MachineOwner.validateCredentials(credentials, accounts: accounts, stage2: true)
         try InstallPreflight.validateISCPrebootFreeSpace()
         events(InstallEvent(.securityPolicy))
+        let bputilStart = Date()
         try commands.authenticated("/usr/bin/bputil", ["-nc", "-v", record.vgid], credentials: credentials)
+        note?("stage2-bputil", [("result", "ok"), ("ms", "\(Int(Date().timeIntervalSince(bputilStart) * 1000))")])
         // Only mark mutation once bputil -nc succeeds; wrong administrator logins
         // rejected by bputil leave the startup policy unchanged.
         do {
@@ -140,7 +186,9 @@ struct Stage2Context {
             }
             events(InstallEvent(.registerBoot))
             let args = board.boot.registration.arguments(bootObject: resources.appending("boot.bin"), system: system)
+            let kmutilStart = Date()
             try commands.authenticated("/usr/bin/kmutil", args, credentials: credentials)
+            note?("stage2-kmutil", [("result", "ok"), ("ms", "\(Int(Date().timeIntervalSince(kmutilStart) * 1000))")])
             events(InstallEvent(.finish))
             if developerMode {
                 Stage2BootArgs.ensureVerbose(commands: commands)
@@ -241,6 +289,11 @@ enum Stage2Launcher {
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcherURL.path)
 
         let reg = board.boot.registration
+        let ownerHint = record.administrators.map { accounts in
+            let valid = accounts.filter(\.volumeOwner)
+            return valid.isEmpty ? "" : MachineOwner.formatList(valid)
+        } ?? (record.administrator ?? "")
+        let ownerHintLine = ownerHint.isEmpty ? "" : "\n        echo \"Use your Mac owner (Volume Owner) short username: \(ownerHint.replacingOccurrences(of: "\"", with: ""))\""
         let fallbackScript = """
         #!/bin/sh
         # SPDX-License-Identifier: GPL-2.0-only
@@ -288,7 +341,7 @@ enum Stage2Launcher {
             exit 1
         fi
 
-        echo "You will be prompted for your macOS administrator credentials twice."
+        echo "You will be prompted for your macOS administrator credentials twice."\(ownerHintLine)
         echo "Press Enter to continue."
         read _
 

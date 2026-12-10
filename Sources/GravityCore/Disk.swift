@@ -98,7 +98,7 @@ struct DiskPartition {
 struct InstalledOS {
     let partition: DiskPartition, vgid: String, label: String, systemDevice: String, dataDevice: String
     let system: URL?, data: URL?, preboot: URL?, recovery: URL?, recoveryUUID: String, prebootUUID: String
-    let stub: Bool, version: String, administrators: [String], paired: Bool, registered: Bool
+    let stub: Bool, version: String, administrators: [String], administratorAccounts: [AdministratorAccount], volumeOwnerUUIDs: Set<String>?, paired: Bool, registered: Bool
     var resources: URL? { system?.appending("Finish Installation.app/Contents/Resources") }
 }
 final class DiskManager {
@@ -304,7 +304,6 @@ final class DiskManager {
                     if let value = try? plist(systemMount.appending("System/Library/CoreServices/" + filename)) { version = string(value["ProductVersion"]); break }
                 }
             }
-            let admins = prebootMount.flatMap { try? plist($0.appending("\(vgid)/var/db/AdminUserRecoveryInfo.plist")).keys.sorted() } ?? []
             let policy = readOnly ? "" : String(decoding: (try? commands.run("/usr/bin/bputil", ["-d", "-v", vgid], input: nil)) ?? Data(), as: UTF8.self)
             let registered = policy.components(separatedBy: "\n").contains { $0.contains("(coih): ") && !$0.contains("absent") }
             let isStub: Bool
@@ -325,7 +324,12 @@ final class DiskManager {
                 let hasStubNaming = systemLabel.lowercased().contains("gravity") || systemLabel.lowercased().contains("asahi") || dataLabel == systemLabel + " - Data"
                 isStub = !current && !hasMacOSOnlyRoles && (hasStubCapacity || hasStubUsage || (hasStubNaming && systemUsed < 2_000_000_000))
             }
-            result.append(InstalledOS(partition: part, vgid: vgid, label: string(systemVolume["Name"]), systemDevice: systemName, dataDevice: dataName, system: systemMount, data: dataMount, preboot: prebootMount, recovery: recoveryMount, recoveryUUID: string(recovery["APFSVolumeUUID"]), prebootUUID: string(preboot["APFSVolumeUUID"]), stub: isStub, version: version, administrators: admins, paired: policy.contains(": Paired"), registered: registered))
+            let adminInfo = prebootMount.flatMap { try? plist($0.appending("\(vgid)/var/db/AdminUserRecoveryInfo.plist")) }
+            let listUsersTarget = current ? "/" : (dataMount?.path ?? dataName)
+            let volumeOwners = isStub ? nil : MachineOwner.loadAPFSVolumeOwners(target: listUsersTarget, commands: commands)
+            let adminAccounts = adminInfo.map { MachineOwner.parseRecoveryInfo($0, volumeOwnerUUIDs: volumeOwners) } ?? []
+            let admins = adminAccounts.filter(\.volumeOwner).map(\.username)
+            result.append(InstalledOS(partition: part, vgid: vgid, label: string(systemVolume["Name"]), systemDevice: systemName, dataDevice: dataName, system: systemMount, data: dataMount, preboot: prebootMount, recovery: recoveryMount, recoveryUUID: string(recovery["APFSVolumeUUID"]), prebootUUID: string(preboot["APFSVolumeUUID"]), stub: isStub, version: version, administrators: admins, administratorAccounts: adminAccounts, volumeOwnerUUIDs: volumeOwners, paired: policy.contains(": Paired"), registered: registered))
         }
         return result
     }

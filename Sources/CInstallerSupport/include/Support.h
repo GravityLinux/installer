@@ -9,6 +9,7 @@ int gravity_bootable(const char *path, int value);
 int gravity_set_compressed(const char *path, uint64_t size);
 int gravity_spawn_pty(const char *executable, char *const argv[], int *master);
 int gravity_wait_pty(int pid);
+int gravity_terminate_pty(int pid, int grace_ms);
 int gravity_poll_readable(int fd, int milliseconds);
 int gravity_poll_fds(int fd1, int fd2, int milliseconds, int *ready1, int *ready2);
 int gravity_terminal_echo(int fd);

@@ -39,6 +39,12 @@ import GravityCore
             CommandGroup(after: .appInfo) {
                 Button("Developer Options…") { model.developerSheet = true }.keyboardShortcut("d", modifiers: [.option, .command]).disabled(model.busy)
             }
+            CommandMenu("Utilities") {
+                Button("Open Terminal") {
+                    let terminalURL = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
+                    NSWorkspace.shared.openApplication(at: terminalURL, configuration: NSWorkspace.OpenConfiguration())
+                }.keyboardShortcut("t", modifiers: [.option, .command])
+            }
             CommandGroup(replacing: .help) { Link("1TR entry guide", destination: GuideLinks.recovery); Link("How we keep your Mac safe", destination: GuideLinks.safety) }
         }
     }
@@ -399,7 +405,7 @@ private typealias T = InstallerTheme
                     Label("You’re in startup options", systemImage: "checkmark").font(T.font(13, .medium)).foregroundStyle(T.green)
                     heading("Finish installing Gravity Linux", "One last step adds Gravity Linux to your Mac’s startup options.", size: 28)
                 }
-                note("You’ll need the username and password of a macOS administrator. Apple requires them to change startup options. macOS keeps its existing security setting.", icon: "lock")
+                note(stage2OwnerHint, icon: "lock")
             }
             Spacer(minLength: 0)
         }
@@ -554,21 +560,49 @@ private typealias T = InstallerTheme
     private func safetyItem(_ title: String, _ detail: String) -> some View {
         VStack(alignment: .leading, spacing: 2) { Text(title).font(T.font(13, .semibold)); Text(detail).font(T.font(13)).foregroundStyle(T.muted).lineSpacing(3) }
     }
+    private var stage2OwnerHint: String {
+        let owners = model.validOwnerAccounts
+        if owners.count == 1, let owner = owners.first {
+            return "You’ll need the password for Mac owner account \(owner.displayLabel). Apple requires a Volume Owner to change startup options. macOS keeps its existing security setting."
+        }
+        if owners.count > 1 {
+            return "You’ll need the username and password of one of your Mac owner (Volume Owner) accounts: \(MachineOwner.formatList(owners)). Apple requires a Volume Owner to change startup options."
+        }
+        return "You’ll need the short username and password of a Mac owner (Volume Owner) administrator account. Apple requires them to change startup options. macOS keeps its existing security setting."
+    }
     private var authenticationSheet: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        let owners = model.validOwnerAccounts
+        let showOwnerPicker = model.stage2 != nil && owners.count > 1 && model.allowsUsernameEditing
+        return VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .top, spacing: 14) {
                 Image(systemName: "lock").font(.system(size: 28)).frame(width: 28)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Enter your macOS administrator login").font(T.font(16, .semibold))
+                    Text("Enter your Mac owner login").font(T.font(16, .semibold))
                     Text(model.stage2 == nil ? "This authorizes the changes you reviewed." : "This allows Gravity Linux to be added to your startup options.").font(T.font(13)).foregroundStyle(T.muted).lineSpacing(2)
                 }
             }
-            VStack(spacing: 12) {
-                HStack(spacing: 12) { Text("Username").frame(width: 84, alignment: .trailing); TextField("", text: $model.username).textFieldStyle(.plain).font(T.font(14)).padding(.horizontal, 10).frame(height: 32).overlay(RoundedRectangle(cornerRadius: 6).stroke(T.border, lineWidth: 1)).disabled(!model.allowsUsernameEditing).accessibilityLabel("Username") }
+            VStack(alignment: .leading, spacing: 12) {
+                if showOwnerPicker {
+                    HStack(spacing: 12) {
+                        Text("Mac Owner").frame(width: 84, alignment: .trailing)
+                        Picker("Mac Owner", selection: $model.username) {
+                            ForEach(owners, id: \.username) { account in
+                                Text(account.displayLabel).tag(account.username)
+                            }
+                        }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else {
+                    HStack(spacing: 12) { Text("Username").frame(width: 84, alignment: .trailing); TextField("short username", text: $model.username).textFieldStyle(.plain).font(T.font(14)).padding(.horizontal, 10).frame(height: 32).overlay(RoundedRectangle(cornerRadius: 6).stroke(T.border, lineWidth: 1)).disabled(!model.allowsUsernameEditing).accessibilityLabel("Username") }
+                }
+                if let matched = owners.first(where: { $0.username == model.username }), !matched.realName.isEmpty, matched.realName != matched.username {
+                    Text("Mac owner (Volume Owner): \(matched.displayLabel)").font(T.font(12)).foregroundStyle(T.muted).padding(.leading, 96)
+                } else if model.stage2 != nil && owners.isEmpty {
+                    Text("Use your macOS short username (lowercase), not your full name or Apple ID.").font(T.font(12)).foregroundStyle(T.muted).padding(.leading, 96)
+                }
                 HStack(spacing: 12) { Text("Password").frame(width: 84, alignment: .trailing); SecureField("", text: $model.password).textFieldStyle(.plain).font(T.font(14)).padding(.horizontal, 10).frame(height: 32).overlay(RoundedRectangle(cornerRadius: 6).stroke(T.border, lineWidth: 1)).accessibilityLabel("Password").onSubmit { if !model.password.isEmpty && !model.username.isEmpty && !model.busy { Task { await model.install() } } } }
             }.font(T.font(13))
             HStack { Spacer(); PillButton(title: "Cancel") { model.credentialsSheet = false; model.password = "" }; PillButton(title: model.stage2 != nil ? "Finalize" : (model.maintenance?.operation.actionTitle ?? "Install"), primary: true) { Task { await model.install() } }.disabled(model.username.isEmpty || model.password.isEmpty || model.busy) }
-        }.padding(.horizontal, 32).padding(.top, 28).padding(.bottom, 22).frame(width: 440).background(.white, in: AttachedSheet()).shadow(color: .black.opacity(0.1), radius: 10, y: 4).accessibilityAddTraits(.isModal)
+        }.padding(.horizontal, 32).padding(.top, 28).padding(.bottom, 22).frame(width: 460).background(.white, in: AttachedSheet()).shadow(color: .black.opacity(0.1), radius: 10, y: 4).accessibilityAddTraits(.isModal)
     }
 }
 struct DesktopPreview: View {

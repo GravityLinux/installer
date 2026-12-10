@@ -395,9 +395,22 @@ extension SystemCommands {
         }
     }
 
+    private static let confirmationPromptPattern =
+        #"(\([yn]/[yn]\)|\[[yn]/[yn]\]|\byes/no\b|\b(?:type|enter) ['\"]?y['\"]? (?:to\b|or ['\"]?n['\"]?\s*\)))"#
+
+    private static let usernamePromptPattern =
+        #"^\s*(?:(?:please\s+)?(?:enter|specify|type)\s+(?:a\s+|an\s+|the\s+|your\s+)?(?:(?:local|macos|admin(?:istrator)?|volume\s+owner|machine\s+owner)\s+)*(?:user ?name|user)(?:\s+(?:for|of)\s+[^:\r\n?]{1,60})?|(?:(?:local|macos|admin(?:istrator)?)\s+)?user(?: ?name)?)\s*(?:\([^)]*\))?\s*[:?]\s*$"#
+
+    private static let passwordPromptPattern =
+        #"(?:password|passphrase)(?:\s+for\s+[^:\r\n]{1,60})?\s*:"#
+
     /// fork/exec under a controlling PTY. Passwords are sent only while ECHO is off.
     /// bputil/kmutil confirmations are answered from their text prompts.
     public func authenticated(_ executable: String, _ arguments: [String], credentials: Credentials) throws {
+        try authenticated(executable, arguments, credentials: credentials, timeoutSeconds: 120)
+    }
+
+    func authenticated(_ executable: String, _ arguments: [String], credentials: Credentials, timeoutSeconds: TimeInterval) throws {
         try require(!credentials.username.contains("\n") && !credentials.password.contains("\n") && !credentials.password.contains("\0"), "Invalid administrator credentials")
         var strings = ([executable] + arguments).map { strdup($0) }; strings.append(nil)
         defer { for pointer in strings { free(pointer) } }
@@ -405,7 +418,15 @@ extension SystemCommands {
         let pid = strings.withUnsafeMutableBufferPointer { argv in executable.withCString { gravity_spawn_pty($0, argv.baseAddress, &fd) } }
         try require(pid > 0 && fd >= 0, "Could not create an authentication terminal")
         _ = fcntl(fd, F_SETNOSIGPIPE, 1)
-        defer { close(fd) }
+        var fdClosed = false
+        func closeMaster() {
+            if !fdClosed {
+                fdClosed = true
+                close(fd)
+            }
+        }
+        defer { closeMaster() }
+        let tool = URL(fileURLWithPath: executable).lastPathComponent
         var pending = "", transcript = "", answers = 0, passwords = 0
         var passwordSent = false
         var reaped = false
@@ -422,31 +443,74 @@ extension SystemCommands {
                     pending += lowered
                     transcript += chunk
                     if transcript.count > 16384 { transcript = String(transcript.suffix(16384)) }
-                    // Reset passwordSent if a fresh password prompt arrives even if
-                    // ECHO briefly toggled back on and off between polls.
-                    if lowered.contains("password:") || lowered.contains("passphrase:") {
+                    let currentPrompt = pending.components(separatedBy: .newlines).last ?? ""
+                    // Reset passwordSent if a fresh password prompt arrives (including
+                    // "Enter password for user '<name>':") even if ECHO toggled back
+                    // on and off faster than the 100 ms poll interval.
+                    if currentPrompt.range(of: Self.passwordPromptPattern, options: .regularExpression) != nil {
                         passwordSent = false
                     }
                     lastActivity = Date()
                 }
-                try require(Date().timeIntervalSince(lastActivity) < 120, "Apple authentication timed out")
+                if Date().timeIntervalSince(lastActivity) >= timeoutSeconds {
+                    throw InstallerError(MachineOwner.classifyAuthFailure(
+                        tool: tool,
+                        username: credentials.username,
+                        transcript: transcript,
+                        password: credentials.password,
+                        exitCode: nil,
+                        timedOut: true
+                    ))
+                }
                 if pending.count > 8192 { pending = String(pending.suffix(8192)) }
                 let prompt = pending.components(separatedBy: .newlines).last ?? ""
                 var response: String?
                 let echo = gravity_terminal_echo(fd)
                 if echo == 1 { passwordSent = false }
                 if echo == 0 && !passwordSent {
-                    passwords += 1; try require(passwords <= 3, "Apple rejected the administrator password")
+                    let loweredTranscript = transcript.lowercased()
+                    if passwords >= 1 && (MachineOwner.detectRejection(in: loweredTranscript) != nil || passwords >= 2) {
+                        throw InstallerError(MachineOwner.classifyAuthFailure(
+                            tool: tool,
+                            username: credentials.username,
+                            transcript: transcript,
+                            password: credentials.password,
+                            exitCode: nil,
+                            timedOut: false,
+                            repeatedPasswordPrompt: true
+                        ))
+                    }
+                    passwords += 1
                     response = credentials.password; passwordSent = true
                 } else if echo == 1 {
-                    if prompt.range(of: #"(\([yn]/[yn]\)|\[[yn]/[yn]\]|\byes/no\b|\b(?:type|enter) ['\"]?y['\"]? (?:to\b|or ['\"]?n['\"]?\s*\)))"#, options: .regularExpression) != nil {
+                    if prompt.range(of: Self.confirmationPromptPattern, options: .regularExpression) != nil {
                         response = "y"
-                    } else if prompt.range(of: #"^\s*(?:enter\s+)?(?:(?:macos|admin(?:istrator)?)\s+)?(?:user ?name|user)\s*(?:\([^)]*\))?\s*[:?]\s*$"#, options: .regularExpression) != nil {
+                    } else if prompt.range(of: Self.usernamePromptPattern, options: .regularExpression) != nil {
+                        if answers >= 1, MachineOwner.detectRejection(in: transcript.lowercased()) != nil {
+                            throw InstallerError(MachineOwner.classifyAuthFailure(
+                                tool: tool,
+                                username: credentials.username,
+                                transcript: transcript,
+                                password: credentials.password,
+                                exitCode: nil,
+                                timedOut: false
+                            ))
+                        }
                         response = credentials.username
                     }
                 }
                 if let response {
-                    answers += 1; try require(answers <= 12, "Apple authentication failed; check your macOS administrator login")
+                    answers += 1
+                    if answers > 12 {
+                        throw InstallerError(MachineOwner.classifyAuthFailure(
+                            tool: tool,
+                            username: credentials.username,
+                            transcript: transcript,
+                            password: credentials.password,
+                            exitCode: nil,
+                            timedOut: false
+                        ))
+                    }
                     try posixWriteAll(fd, data: Data((response + "\n").utf8)); pending = ""
                     lastActivity = Date()
                 }
@@ -454,18 +518,21 @@ extension SystemCommands {
             let result = gravity_wait_pty(pid)
             reaped = true
             if result != 0 {
-                let sanitizedLines = transcript
-                    .replacingOccurrences(of: "\r", with: "\n")
-                    .components(separatedBy: .newlines)
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty && (credentials.password.isEmpty || !$0.contains(credentials.password)) }
-                let summary = sanitizedLines.suffix(4).joined(separator: " | ")
-                let tool = URL(fileURLWithPath: executable).lastPathComponent
-                let detail = summary.isEmpty ? "" : ": \(summary)"
-                throw InstallerError("\(tool) authentication or boot registration failed (\(result))\(detail)")
+                throw InstallerError(MachineOwner.classifyAuthFailure(
+                    tool: tool,
+                    username: credentials.username,
+                    transcript: transcript,
+                    password: credentials.password,
+                    exitCode: result,
+                    timedOut: false
+                ))
             }
         } catch {
-            if !reaped { kill(pid, SIGTERM); _ = gravity_wait_pty(pid) }
+            // Close the PTY master FIRST so the child gets SIGHUP/EOF even if it
+            // blocks or ignores SIGTERM during password input, then escalate
+            // SIGTERM -> SIGKILL so cleanup can never wedge the installer.
+            closeMaster()
+            if !reaped { _ = gravity_terminate_pty(pid, 1500) }
             throw error
         }
     }

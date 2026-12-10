@@ -253,14 +253,25 @@ enum TerminalClient {
         let message = installerError.message.lowercased()
         let retryableSubstrings = [
             "incorrect macos administrator password",
+            "incorrect password for mac owner account",
             "enter your macos administrator password",
+            "enter your macos short username",
             "enter a valid macos machine-owner administrator login",
+            "enter a valid macos mac owner",
+            "is not a mac owner",
+            "use your macos short username",
+            "macos usernames are case-sensitive",
+            "not your apple id email",
+            "remove extra spaces around the username",
+            "does not allow a blank password",
             "use the administrator account currently logged in to macos",
             "does not have administrator (sudo) privileges",
             "invalid administrator credentials",
-            "apple rejected the administrator password",
+            "apple rejected",
+            "apple could not authorize",
             "apple authentication failed",
             "apple authentication timed out",
+            "timed out waiting for a response",
             "macos authorization timed out",
             "authentication or boot registration failed",
         ]
@@ -327,7 +338,11 @@ enum TerminalClient {
                     throw InstallerError("Start the paired recovery in 1TR before finalizing")
                 }
                 guard try prompt("Type FINALIZE to continue", style: style) == "FINALIZE" else { return }
-                try await runAuthenticated(defaultAdministrator: "", demo: options.configuration.demo, style: style) { auth in
+                let validOwners = status.administrators.filter(\.volumeOwner)
+                if !validOwners.isEmpty {
+                    print(style.dim("Mac owner (Volume Owner) account(s): \(MachineOwner.formatList(validOwners))"))
+                }
+                try await runAuthenticated(defaultAdministrator: status.administrator, demo: options.configuration.demo, style: style) { auth in
                     try await session.finalize(credentials: auth)
                 }
                 output.finishActiveLine()

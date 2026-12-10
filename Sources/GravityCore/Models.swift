@@ -299,11 +299,31 @@ public struct ExistingInstallation: Codable, Identifiable, Sendable {
         isIncomplete = try c.decodeIfPresent(Bool.self, forKey: .isIncomplete) ?? false
     }
 }
+public struct AdministratorAccount: Codable, Equatable, Sendable {
+    public let username: String
+    public let realName: String
+    public let uid: String
+    public let volumeOwner: Bool
+
+    public init(username: String, realName: String = "", uid: String = "", volumeOwner: Bool = true) {
+        self.username = username
+        self.realName = realName
+        self.uid = uid
+        self.volumeOwner = volumeOwner
+    }
+
+    public var displayLabel: String {
+        let trimmed = realName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == username { return username }
+        return "\(trimmed) (\(username))"
+    }
+}
 public struct Inspection: Codable, Sendable {
     public let model: String
     public let bootMode: String
     public let administrator: String
     public let administrators: [String]
+    public var administratorAccounts: [AdministratorAccount] = []
     public let targets: [StorageTarget]
     public var software: [Software]
     public let existing: [ExistingInstallation]
@@ -311,6 +331,54 @@ public struct Inspection: Codable, Sendable {
     public var boardProfileID: String? = nil
     public var macOSReserveBytes: Int64 = BoardStoragePolicy.defaultMacOSReserveBytes
     public var minimumInstallBytes: Int64 = 30_000_000_000
+
+    public init(
+        model: String,
+        bootMode: String,
+        administrator: String,
+        administrators: [String],
+        administratorAccounts: [AdministratorAccount] = [],
+        targets: [StorageTarget],
+        software: [Software],
+        existing: [ExistingInstallation],
+        board: BoardPresentation? = nil,
+        boardProfileID: String? = nil,
+        macOSReserveBytes: Int64 = BoardStoragePolicy.defaultMacOSReserveBytes,
+        minimumInstallBytes: Int64 = 30_000_000_000
+    ) {
+        self.model = model
+        self.bootMode = bootMode
+        self.administrator = administrator
+        self.administrators = administrators
+        self.administratorAccounts = administratorAccounts
+        self.targets = targets
+        self.software = software
+        self.existing = existing
+        self.board = board
+        self.boardProfileID = boardProfileID
+        self.macOSReserveBytes = macOSReserveBytes
+        self.minimumInstallBytes = minimumInstallBytes
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case model, bootMode, administrator, administrators, administratorAccounts, targets, software, existing, board, boardProfileID, macOSReserveBytes, minimumInstallBytes
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        model = try c.decode(String.self, forKey: .model)
+        bootMode = try c.decode(String.self, forKey: .bootMode)
+        administrator = try c.decode(String.self, forKey: .administrator)
+        administrators = try c.decode([String].self, forKey: .administrators)
+        administratorAccounts = try c.decodeIfPresent([AdministratorAccount].self, forKey: .administratorAccounts) ?? []
+        targets = try c.decode([StorageTarget].self, forKey: .targets)
+        software = try c.decode([Software].self, forKey: .software)
+        existing = try c.decode([ExistingInstallation].self, forKey: .existing)
+        board = try c.decodeIfPresent(BoardPresentation.self, forKey: .board)
+        boardProfileID = try c.decodeIfPresent(String.self, forKey: .boardProfileID)
+        macOSReserveBytes = try c.decodeIfPresent(Int64.self, forKey: .macOSReserveBytes) ?? BoardStoragePolicy.defaultMacOSReserveBytes
+        minimumInstallBytes = try c.decodeIfPresent(Int64.self, forKey: .minimumInstallBytes) ?? 30_000_000_000
+    }
 }
 public struct InstallSelection: Codable, Equatable, Sendable {
     public var targetID: String

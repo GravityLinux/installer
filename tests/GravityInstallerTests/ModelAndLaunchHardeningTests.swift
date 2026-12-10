@@ -231,3 +231,41 @@ import GravityCore
     #expect(updatingModel.updateStatusTitle == "Updating Installer")
     #expect(updatingModel.inspection == nil)
 }
+
+@MainActor
+@Test func stage2ModelPrefillsSavedMachineOwnerAndFiltersNonOwners() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("gravity-stage2-mok-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let resources = root.appendingPathComponent("Gravity Linux/Finish Installation.app/Contents/Resources")
+    let stage2URL = resources.appendingPathComponent("stage2.json")
+    let record: [String: Any] = [
+        "version": 1,
+        "vgid": "00000000-1111-2222-3333-444444444444",
+        "prebootUUID": "00000000-1111-2222-3333-555555555555",
+        "name": "Gravity Linux",
+        "macOSPartitionUUID": "macos-uuid",
+        "partitions": [],
+        "ready": true,
+        "complete": false,
+        "boardProfileID": "j773g",
+        "administrator": "alice",
+        "administrators": [
+            ["username": "alice", "realName": "Alice Example", "uid": "AAAA", "volumeOwner": true],
+            ["username": "bob", "realName": "Bob Admin", "uid": "BBBB", "volumeOwner": false]
+        ]
+    ]
+    try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+    try JSONSerialization.data(withJSONObject: record).write(to: stage2URL)
+    try Data("boot".utf8).write(to: resources.appendingPathComponent("boot.bin"))
+
+    let launch = try LaunchOptions(["--stage2", stage2URL.path], preferences: DeveloperPreferences(), resourceDirectory: resources)
+    let model = InstallerModel(launch: launch)
+    await model.load()
+    #expect(model.username == "alice")
+    #expect(model.validOwnerAccounts.map(\.username) == ["alice"])
+
+    // TUI retry recognition covers all new MOK / credential mistakes.
+    #expect(TerminalClient.isRetryableCredentialError(InstallerError("Use your macOS short username ‘alice’ instead of your full name ‘Alice Example’.")))
+    #expect(TerminalClient.isRetryableCredentialError(InstallerError("‘bob’ is a macOS administrator, but it is not a Mac owner (Volume Owner).")))
+    #expect(TerminalClient.isRetryableCredentialError(InstallerError("Incorrect password for Mac owner account ‘alice’.")))
+}

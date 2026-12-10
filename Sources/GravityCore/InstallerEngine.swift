@@ -132,10 +132,12 @@ private final class EngineState: @unchecked Sendable {
                 : "Could not identify the macOS installation used for machine-owner authentication. Start from your primary macOS installation or its paired recovery."
             throw InstallerError(message)
         }
-        try require(!current.administrators.filter { $0 != "_mbsetupuser" }.isEmpty, "No machine-owner administrator records found. Run `diskutil apfs updatePreboot /` in Terminal and try again.")
-        if system.bootMode == "macOS" {
-            try require(current.administrators.contains(system.loginUser), "The local macOS session must belong to a machine-owner administrator")
-        }
+        try MachineOwner.validateSessionOwners(
+            accounts: current.administratorAccounts,
+            volumeOwnerUUIDs: current.volumeOwnerUUIDs,
+            loginUser: system.loginUser,
+            bootMode: system.bootMode
+        )
         let result = Scan(board: board, system: system, disk: disk, name: name, partitions: parts, systems: systems, current: current)
         log.recordOnce("hardware") { .hardware(system, board: board) }
         log.record(.disk(name: name, partitions: parts, systems: systems, current: current, fingerprint: result.fingerprint), deduplicate: true)
@@ -271,6 +273,7 @@ private final class EngineState: @unchecked Sendable {
             bootMode: scan.system.bootMode,
             administrator: defaultAdmin,
             administrators: orderedAdmins,
+            administratorAccounts: scan.current.administratorAccounts,
             targets: storageTargets,
             software: [],
             existing: existing,
@@ -347,12 +350,17 @@ private final class EngineState: @unchecked Sendable {
     }
 
     private func validate(_ credentials: Credentials, _ current: InstalledOS) throws {
-        try require(current.administrators.contains(credentials.username) && !credentials.password.isEmpty && !credentials.password.contains("\n") && !credentials.password.contains("\0"), "Enter a valid macOS machine-owner administrator login")
+        let validOwners = current.administratorAccounts.filter(\.volumeOwner).count
+        let apfsAvailable = current.volumeOwnerUUIDs != nil
+        log.note("stage1-auth-preflight", [("records", "\(current.administratorAccounts.count)"), ("owners", "\(validOwners)"), ("apfsListUsers", "\(apfsAvailable)")])
+        try MachineOwner.validateCredentials(credentials, accounts: current.administratorAccounts, stage2: false)
         if !current.stub {
             do {
                 try commands.authenticated("/usr/bin/dscl", ["/Local/Default", "-authonly", credentials.username], credentials: credentials)
+                log.note("stage1-auth-password", [("result", "ok")])
             } catch {
-                throw InstallerError("Incorrect macOS administrator password for \(credentials.username). Check your password and try again.")
+                log.note("stage1-auth-password", [("result", "rejected")])
+                throw InstallerError("Incorrect password for Mac owner account ‘\(credentials.username)’. Check your password (including Caps Lock and keyboard layout) and try again.")
             }
         }
     }
@@ -508,7 +516,7 @@ private final class EngineState: @unchecked Sendable {
             didBeginMutation = true
             events(InstallEvent(.createStub))
             let startup = try fresh.disk.addPartition(after: after, type: "apfs", label: plan.selection.name, size: fresh.board.storage.stubBytes, disk: fresh.name, leavingFreeBefore: target.unusedBytes(for: effectiveSelectionBytes))
-            let initialRecord = Stage2Record(version: 1, vgid: "", prebootUUID: "", name: plan.selection.name, macOSPartitionUUID: fresh.current.partition.uuid, partitions: [SavedPartition(startup)], ready: false, complete: false, boardProfileID: fresh.board.id, hardware: fresh.system.hardware, developerMode: configuration.developer)
+            let initialRecord = Stage2Record(version: 1, vgid: "", prebootUUID: "", name: plan.selection.name, macOSPartitionUUID: fresh.current.partition.uuid, partitions: [SavedPartition(startup)], ready: false, complete: false, boardProfileID: fresh.board.id, hardware: fresh.system.hardware, developerMode: configuration.developer, administrator: credentials.username, administrators: fresh.current.administratorAccounts)
             let os: InstalledOS
             do {
                 os = try stub.install(into: startup, authenticatingWith: fresh.current, initialRecord: initialRecord)
@@ -526,6 +534,7 @@ private final class EngineState: @unchecked Sendable {
             }
             var record = Stage2Record(version: 1, vgid: os.vgid, prebootUUID: os.prebootUUID, name: plan.selection.name, macOSPartitionUUID: fresh.current.partition.uuid, partitions: [SavedPartition(startup)], ready: false, complete: false)
             record.developerMode = configuration.developer; record.boardProfileID = fresh.board.id; record.hardware = fresh.system.hardware
+            record.administrator = credentials.username; record.administrators = fresh.current.administratorAccounts
             let stage2 = resources.appending("stage2.json")
             try write(JSONEncoder().encode(record), to: stage2)
             var parts: [DiskPartition] = [], previous = startup.name
@@ -631,14 +640,24 @@ private final class EngineState: @unchecked Sendable {
     }
 
     func stage2Status() throws -> Stage2Status {
-        if configuration.demo { return Stage2Status(name: "Gravity Linux", ready: true, in1TR: true, paired: true, complete: false, board: try demoBoard().presentation, boardProfileID: try demoBoard().id) }
-        guard let url = configuration.stage2URL else { throw InstallerError("Pass --stage2 with the installed stage2.json path") }
-        if geteuid() != 0 {
-            let context = try Stage2Context(url, boards: boards, developer: configuration.boardDeveloper)
-            return Stage2Status(name: context.record.name, ready: context.record.ready, in1TR: false, paired: false, complete: context.record.complete, board: context.board.presentation, boardProfileID: context.board.id, developerMode: context.record.developerMode == true)
+        if configuration.demo {
+            let demoAdmin = AdministratorAccount(username: "demo", realName: "Demo User", uid: "DEMO-UID", volumeOwner: true)
+            return Stage2Status(name: "Gravity Linux", ready: true, in1TR: true, paired: true, complete: false, board: try demoBoard().presentation, boardProfileID: try demoBoard().id, administrator: "demo", administrators: [demoAdmin])
         }
-        let context = try Stage2Context(url, boards: boards, developer: configuration.boardDeveloper), policy = try context.status(commands: commands)
-        return Stage2Status(name: context.record.name, ready: context.record.ready, in1TR: MacSystem.environment(policy) == "one true recoveryOS", paired: policy.contains(": Paired"), complete: context.record.complete, board: context.board.presentation, boardProfileID: context.board.id, developerMode: context.record.developerMode == true)
+        guard let url = configuration.stage2URL else { throw InstallerError("Pass --stage2 with the installed stage2.json path") }
+        let context = try Stage2Context(url, boards: boards, developer: configuration.boardDeveloper)
+        let (accounts, ownerSource) = context.ownerAccountsWithSource(commands: commands)
+        let defaultAdmin = context.defaultAdministrator(accounts: accounts)
+        let validOwners = accounts.filter(\.volumeOwner).count
+        if geteuid() != 0 {
+            log.note("stage2-status", [("ready", "\(context.record.ready)"), ("in1TR", "false"), ("paired", "false"), ("complete", "\(context.record.complete)"), ("ownerSource", ownerSource), ("owners", "\(validOwners)"), ("hasDefaultAdmin", "\(!defaultAdmin.isEmpty)")])
+            return Stage2Status(name: context.record.name, ready: context.record.ready, in1TR: false, paired: false, complete: context.record.complete, board: context.board.presentation, boardProfileID: context.board.id, developerMode: context.record.developerMode == true, administrator: defaultAdmin, administrators: accounts)
+        }
+        let policy = try context.status(commands: commands)
+        let in1TR = MacSystem.environment(policy) == "one true recoveryOS"
+        let paired = policy.contains(": Paired")
+        log.note("stage2-status", [("ready", "\(context.record.ready)"), ("in1TR", "\(in1TR)"), ("paired", "\(paired)"), ("complete", "\(context.record.complete)"), ("ownerSource", ownerSource), ("owners", "\(validOwners)"), ("hasDefaultAdmin", "\(!defaultAdmin.isEmpty)")])
+        return Stage2Status(name: context.record.name, ready: context.record.ready, in1TR: in1TR, paired: paired, complete: context.record.complete, board: context.board.presentation, boardProfileID: context.board.id, developerMode: context.record.developerMode == true, administrator: defaultAdmin, administrators: accounts)
     }
 
     func finalize(credentials: Credentials) throws {
@@ -650,7 +669,9 @@ private final class EngineState: @unchecked Sendable {
         let power = try PowerAssertion(); defer { withExtendedLifetime(power) {} }
         try powerStatus().validate()
         do {
-            try Stage2Context(url, boards: boards, developer: configuration.boardDeveloper).finalize(commands: commands, credentials: credentials, events: events)
+            try Stage2Context(url, boards: boards, developer: configuration.boardDeveloper).finalize(commands: commands, credentials: credentials, events: events) { category, fields in
+                self.log.note(category, fields)
+            }
         } catch {
             let mutated = (error as? InstallerError)?.didBeginMutation ?? false
             throw InstallerError(describeFailure(error), didBeginMutation: mutated)
@@ -678,6 +699,7 @@ private final class EngineState: @unchecked Sendable {
         if configuration.developer { software.append(try SoftwareTemplate.bootloaderOnly.software(id: "demo-bootloader", storage: board.storage)) }
         let demoWorking = upfrontWorkingBufferBytes(for: board) + InstallPreflight.backgroundWriteMarginBytes
         return Inspection(model: board.presentation.productNumber, bootMode: "macOS", administrator: "demo", administrators: ["demo"],
+            administratorAccounts: [AdministratorAccount(username: "demo", realName: "Demo User", uid: "DEMO-UID", volumeOwner: true)],
             targets: [StorageTarget(id: "demo-storage", name: "Macintosh HD", kind: "resize", totalBytes: 494_000_000_000, freeBytes: 352_000_000_000, maximumBytes: alignDown(352_000_000_000 - board.storage.macOSReserveBytes - demoWorking))],
             software: software, existing: [], board: board.presentation, boardProfileID: board.id, macOSReserveBytes: board.storage.macOSReserveBytes,
             minimumInstallBytes: configuration.developer ? board.storage.stubBytes : board.storage.minimumLinuxBytes)
@@ -958,6 +980,7 @@ private final class EngineState: @unchecked Sendable {
             if let upgradedBoot { try write(upgradedBoot, to: boot) }
             record.complete = false
             record.developerMode = configuration.developer; record.boardProfileID = scan.board.id; record.hardware = scan.system.hardware
+            record.administrator = credentials.username; record.administrators = scan.current.administratorAccounts
             try write(JSONEncoder().encode(record), to: recordURL)
             if fm.fileExists(atPath: stage2App.appending("Contents/Info.plist").path) {
                 try Stage2Launcher.configure(app: stage2App, record: record, board: scan.board)
@@ -986,6 +1009,50 @@ public struct Stage2Status: Codable, Sendable {
     public var board: BoardPresentation? = nil
     public var boardProfileID: String? = nil
     public var developerMode: Bool = false
+    public var administrator: String = ""
+    public var administrators: [AdministratorAccount] = []
+
+    public init(
+        name: String,
+        ready: Bool,
+        in1TR: Bool,
+        paired: Bool,
+        complete: Bool,
+        board: BoardPresentation? = nil,
+        boardProfileID: String? = nil,
+        developerMode: Bool = false,
+        administrator: String = "",
+        administrators: [AdministratorAccount] = []
+    ) {
+        self.name = name
+        self.ready = ready
+        self.in1TR = in1TR
+        self.paired = paired
+        self.complete = complete
+        self.board = board
+        self.boardProfileID = boardProfileID
+        self.developerMode = developerMode
+        self.administrator = administrator
+        self.administrators = administrators
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case name, ready, in1TR, paired, complete, board, boardProfileID, developerMode, administrator, administrators
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        ready = try c.decode(Bool.self, forKey: .ready)
+        in1TR = try c.decode(Bool.self, forKey: .in1TR)
+        paired = try c.decode(Bool.self, forKey: .paired)
+        complete = try c.decode(Bool.self, forKey: .complete)
+        board = try c.decodeIfPresent(BoardPresentation.self, forKey: .board)
+        boardProfileID = try c.decodeIfPresent(String.self, forKey: .boardProfileID)
+        developerMode = try c.decodeIfPresent(Bool.self, forKey: .developerMode) ?? false
+        administrator = try c.decodeIfPresent(String.self, forKey: .administrator) ?? ""
+        administrators = try c.decodeIfPresent([AdministratorAccount].self, forKey: .administrators) ?? []
+    }
 }
 
 public struct MaintenancePlan: Codable, Identifiable, Sendable {

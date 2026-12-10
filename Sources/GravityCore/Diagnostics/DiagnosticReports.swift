@@ -50,7 +50,9 @@ extension DiagnosticSection {
         s.add("internal disk", name)
         s.add("fingerprint", DiagnosticFormat.short(fingerprint))
         s.add("current macOS", "\(current.label) \(current.version) group=\(current.vgid) on \(current.partition.name)")
-        s.add("administrators", "\(current.administrators.filter { $0 != "_mbsetupuser" }.count)")
+        let validOwners = current.administratorAccounts.filter(\.volumeOwner).count
+        let apfsListUsers = current.volumeOwnerUUIDs.map { "available (\($0.count) volume owner(s))" } ?? "unavailable"
+        s.add("administrators", "\(current.administrators.filter { $0 != "_mbsetupuser" }.count) (preboot records=\(current.administratorAccounts.count), volume owners=\(validOwners), apfs listUsers=\(apfsListUsers))")
         s.row("partitions:")
         for part in partitions {
             let kind = part.free ? "free space" : part.type
