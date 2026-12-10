@@ -104,17 +104,16 @@ private final class InstallerWindowHostView: NSView {
 }
 
 /// Preserve SwiftUI's window callbacks while making the installer's red close
-/// button quit the idle app, even if a utility window is still present.
+/// button always quit the app cleanly, even during an active installation or if
+/// a utility window is still present.
 final class InstallerMainWindowDelegate: NSObject, NSWindowDelegate {
     weak var original: NSWindowDelegate?
     weak var model: InstallerModel?
     @MainActor func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if model?.busy == true && model?.screen == .installing { NSSound.beep(); return false }
-        return original?.windowShouldClose?(sender) ?? true
+        original?.windowShouldClose?(sender) ?? true
     }
     @MainActor func windowWillClose(_ notification: Notification) {
         original?.windowWillClose?(notification)
-        guard !(model?.busy == true && model?.screen == .installing) else { return }
         DispatchQueue.main.async { NSApp.terminate(nil) }
     }
     override func responds(to selector: Selector!) -> Bool { super.responds(to: selector) || original?.responds(to: selector) == true }

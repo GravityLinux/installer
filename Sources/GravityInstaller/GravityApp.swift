@@ -6,8 +6,7 @@ import GravityCore
 @MainActor final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     var model: InstallerModel?
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if model?.busy == true && model?.screen == .installing { NSSound.beep(); return .terminateCancel }
-        return .terminateNow
+        .terminateNow
     }
     func applicationWillTerminate(_ notification: Notification) {
         DeveloperOptionsWindow.shared.close()
@@ -41,12 +40,16 @@ import GravityCore
             }
             CommandMenu("Utilities") {
                 Button("Open Terminal") {
-                    let terminalURL = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
-                    NSWorkspace.shared.openApplication(at: terminalURL, configuration: NSWorkspace.OpenConfiguration())
+                    Self.openTerminal()
                 }.keyboardShortcut("t", modifiers: [.option, .command])
             }
             CommandGroup(replacing: .help) { Link("1TR entry guide", destination: GuideLinks.recovery); Link("How we keep your Mac safe", destination: GuideLinks.safety) }
         }
+    }
+
+    static func openTerminal() {
+        let terminalURL = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
+        NSWorkspace.shared.openApplication(at: terminalURL, configuration: NSWorkspace.OpenConfiguration())
     }
 }
 private typealias T = InstallerTheme
@@ -542,7 +545,12 @@ private typealias T = InstallerTheme
                 if model.supportIssue?.reason == .developerRequired { PillButton(title: "Developer Options…", primary: true) { model.developerSheet = true } }
                 else { PillButton(title: "Check Again", primary: true) { Task { await model.load() } } }
             case .existing, .removed: PillButton(title: "Quit") { NSApp.terminate(nil) }
-            case .checkingUpdates, .checking, .installing: PillButton(title: "Continue", primary: true) {}.disabled(true)
+            case .checkingUpdates, .checking:
+                PillButton(title: "Quit") { NSApp.terminate(nil) }
+                PillButton(title: "Continue", primary: true) {}.disabled(true)
+            case .installing:
+                PillButton(title: "Open Terminal") { GravityApp.openTerminal() }
+                PillButton(title: "Quit") { NSApp.terminate(nil) }
             }
         }.padding(.horizontal, 24).frame(height: 64).overlay(alignment: .top) { T.hairline.frame(height: 1) }
     }
