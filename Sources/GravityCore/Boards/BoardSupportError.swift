@@ -13,7 +13,7 @@ public struct BoardSupportError: Error, LocalizedError, Codable, Sendable {
     }
     public var title: String { reason == .developerRequired ? "This board requires developer mode" : "This board isn’t supported yet" }
     public var errorDescription: String? {
-        if reason == .developerRequired { return "Board \(productNumber) is experimental. Enable Developer Options and select Allow unsupported Macs, or pass --developer in Terminal to use its board profile. Hardware and firmware checks still apply." }
+        if reason == .developerRequired { return "Board \(productNumber) is experimental. Enable Developer Options and select Allow unsupported Macs, or pass --developer in Terminal to use its board profile." }
         let supported = supportedBoards.isEmpty ? "No boards are enabled in this mode." : "Supported boards: \(supportedBoards.joined(separator: ", "))."
         return "Gravity Linux does not yet support board \(productNumber). \(supported) Developer mode cannot enable a board without a matching profile."
     }

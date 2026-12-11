@@ -280,10 +280,10 @@ public enum MachineOwner {
             }
         }
         if repeatedPasswordPrompt {
-            return "Incorrect password for Mac owner account ‘\(username)’. Apple asked for the password again after rejecting it. Check your password (including Caps Lock and keyboard layout) and try again\(detail)."
+            return "Incorrect password for Mac owner account ‘\(username)’. Check your password (including Caps Lock and keyboard layout) and try again\(detail)."
         }
         if timedOut {
-            return "Apple authentication (\(tool)) timed out waiting for a response\(detail). Try again, or open Utilities → Terminal to check what \(tool) reported."
+            return "Apple authentication (\(tool)) timed out waiting for a response\(detail). Try again."
         }
         let code = exitCode ?? -1
         let suffix = summary.isEmpty ? "" : ": \(summary)"

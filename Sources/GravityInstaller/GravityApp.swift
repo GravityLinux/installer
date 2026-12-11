@@ -580,32 +580,45 @@ private typealias T = InstallerTheme
     }
     private var authenticationSheet: some View {
         let owners = model.validOwnerAccounts
-        let showOwnerPicker = model.stage2 != nil && owners.count > 1 && model.allowsUsernameEditing
+        let showOwnerPicker = owners.count > 1 && model.allowsUsernameEditing
+        let singleOwner = owners.count == 1 ? owners[0] : (!model.allowsUsernameEditing ? owners.first(where: { $0.username == model.username }) : nil)
+        let title: String = {
+            if let owner = singleOwner {
+                return "Enter the password for \(owner.displayLabel)"
+            }
+            if showOwnerPicker {
+                return "Choose a Mac owner account"
+            }
+            return "Enter your Mac owner login"
+        }()
         return VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .top, spacing: 14) {
                 Image(systemName: "lock").font(.system(size: 28)).frame(width: 28)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Enter your Mac owner login").font(T.font(16, .semibold))
+                    Text(title).font(T.font(16, .semibold)).fixedSize(horizontal: false, vertical: true)
                     Text(model.stage2 == nil ? "This authorizes the changes you reviewed." : "This allows Gravity Linux to be added to your startup options.").font(T.font(13)).foregroundStyle(T.muted).lineSpacing(2)
                 }
             }
             VStack(alignment: .leading, spacing: 12) {
                 if showOwnerPicker {
                     HStack(spacing: 12) {
-                        Text("Mac Owner").frame(width: 84, alignment: .trailing)
-                        Picker("Mac Owner", selection: $model.username) {
+                        Text("Account").frame(width: 84, alignment: .trailing)
+                        Picker("Account", selection: $model.username) {
                             ForEach(owners, id: \.username) { account in
                                 Text(account.displayLabel).tag(account.username)
                             }
                         }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
                     }
+                } else if let owner = singleOwner {
+                    HStack(spacing: 12) {
+                        Text("Account").frame(width: 84, alignment: .trailing)
+                        Text(owner.displayLabel).font(T.font(14, .medium)).frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 } else {
                     HStack(spacing: 12) { Text("Username").frame(width: 84, alignment: .trailing); TextField("short username", text: $model.username).textFieldStyle(.plain).font(T.font(14)).padding(.horizontal, 10).frame(height: 32).overlay(RoundedRectangle(cornerRadius: 6).stroke(T.border, lineWidth: 1)).disabled(!model.allowsUsernameEditing).accessibilityLabel("Username") }
-                }
-                if let matched = owners.first(where: { $0.username == model.username }), !matched.realName.isEmpty, matched.realName != matched.username {
-                    Text("Mac owner (Volume Owner): \(matched.displayLabel)").font(T.font(12)).foregroundStyle(T.muted).padding(.leading, 96)
-                } else if model.stage2 != nil && owners.isEmpty {
-                    Text("Use your macOS short username (lowercase), not your full name or Apple ID.").font(T.font(12)).foregroundStyle(T.muted).padding(.leading, 96)
+                    if model.stage2 != nil {
+                        Text("Use your macOS short username (lowercase), not your full name or Apple ID.").font(T.font(12)).foregroundStyle(T.muted).padding(.leading, 96)
+                    }
                 }
                 HStack(spacing: 12) { Text("Password").frame(width: 84, alignment: .trailing); SecureField("", text: $model.password).textFieldStyle(.plain).font(T.font(14)).padding(.horizontal, 10).frame(height: 32).overlay(RoundedRectangle(cornerRadius: 6).stroke(T.border, lineWidth: 1)).accessibilityLabel("Password").onSubmit { if !model.password.isEmpty && !model.username.isEmpty && !model.busy { Task { await model.install() } } } }
             }.font(T.font(13))
