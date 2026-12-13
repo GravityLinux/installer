@@ -58,13 +58,22 @@ final class DiagnosticLog: @unchecked Sendable {
         return previous.title
     }
 
-    /// Progress events, with consecutive repeats collapsed.
+    /// Progress events, with consecutive repeats collapsed. Command lines are always logged.
     func event(_ event: InstallEvent) {
         lock.lock(); defer { lock.unlock() }
+        if let command = event.command {
+            write("cmd: \(command)")
+            return
+        }
         if let previous = previousEvent, previous.step == event.step, previous.title == event.title,
            previous.detail == event.detail, event.fraction != 1 { return }
         previousEvent = (event.step, event.title, event.detail)
         write("step \(event.step.rawValue): \(event.title)" + (event.detail.map { " (\($0))" } ?? ""))
+    }
+
+    func command(_ commandLine: String) {
+        lock.lock(); defer { lock.unlock() }
+        write("cmd: \(commandLine)")
     }
 
     func failure(_ message: String) {

@@ -347,9 +347,28 @@ private typealias T = InstallerTheme
                 HStack { Text(model.progress.title + (model.progress.detail.map { " · " + $0 } ?? "")); Spacer(); if let n = model.progress.fraction { Text("\(Int(n*100))%").foregroundStyle(T.muted) } }.font(T.font(13))
             }
             Text(model.progress.help).font(T.font(13)).foregroundStyle(T.muted).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
-            Button(model.showDetails ? "Hide details" : "Show details") { model.showDetails.toggle() }.buttonStyle(.plain).font(T.font(13)).foregroundStyle(T.accent)
+            Button(model.showDetails ? (model.stage2 != nil ? "Hide commands" : "Hide details") : (model.stage2 != nil ? "Show commands" : "Show details")) {
+                model.showDetails.toggle()
+            }.buttonStyle(.plain).font(T.font(13)).foregroundStyle(T.accent)
             if model.showDetails {
-                ScrollView { Text(model.details.joined(separator: "\n")).font(T.mono(12)).foregroundStyle(T.muted).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(12) }.frame(height: 130).background(T.surface, in: RoundedRectangle(cornerRadius: 12)).padding(.top, 12)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(model.details.joined(separator: "\n"))
+                                .font(T.mono(12))
+                                .foregroundStyle(T.muted)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(12)
+                            Color.clear.frame(height: 1).id("details-bottom")
+                        }
+                    }
+                    .onChange(of: model.details.count) { _ in
+                        proxy.scrollTo("details-bottom", anchor: .bottom)
+                    }
+                }
+                .frame(height: model.stage2 != nil ? 170 : 130)
+                .background(T.surface, in: RoundedRectangle(cornerRadius: 12))
             }
             Spacer(minLength: 0)
         }
@@ -409,6 +428,40 @@ private typealias T = InstallerTheme
                     heading("Finish installing Gravity Linux", "One last step adds Gravity Linux to your Mac’s startup options.", size: 28)
                 }
                 note(stage2OwnerHint, icon: "lock")
+                if !model.details.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Recent commands").font(T.font(12, .medium)).foregroundStyle(T.muted)
+                        ScrollView {
+                            Text(model.details.joined(separator: "\n"))
+                                .font(T.mono(11))
+                                .foregroundStyle(T.muted)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(12)
+                        }
+                        .frame(maxHeight: 110)
+                        .background(T.surface, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                }
+                if let commands = model.stage2?.manualCommands, !commands.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Button(model.showManualCommands ? "Hide manual commands" : "Show manual commands") {
+                            model.showManualCommands.toggle()
+                        }.buttonStyle(.plain).font(T.font(13)).foregroundStyle(T.accent)
+                        if model.showManualCommands {
+                            ScrollView {
+                                Text(commands.joined(separator: "\n"))
+                                    .font(T.mono(11))
+                                    .foregroundStyle(T.muted)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(12)
+                            }
+                            .frame(maxHeight: 130)
+                            .background(T.surface, in: RoundedRectangle(cornerRadius: 12))
+                        }
+                    }
+                }
             }
             Spacer(minLength: 0)
         }

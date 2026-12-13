@@ -106,6 +106,69 @@ func checksums(_ url: URL) throws -> (sha256: String, crc: UInt32, size: Int64) 
     return (Data(hash.finalize()).hex, crc, size)
 }
 
+/// Formats executable + argument arrays into copy-pasteable POSIX shell commands.
+public enum ShellCommand {
+    public static func quote(_ argument: String) -> String {
+        if argument.isEmpty { return "''" }
+        let isSafe = argument.unicodeScalars.allSatisfy { scalar in
+            let v = scalar.value
+            return (v >= 0x30 && v <= 0x39) // 0-9
+                || (v >= 0x41 && v <= 0x5A) // A-Z
+                || (v >= 0x61 && v <= 0x7A) // a-z
+                || v == 0x5F || v == 0x2E || v == 0x2F || v == 0x3A || v == 0x3D || v == 0x2B || v == 0x2D // _ . / : = + -
+        }
+        if isSafe { return argument }
+        return "'" + argument.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    public static func format(_ executable: String, _ arguments: [String]) -> String {
+        ([executable] + arguments).map(quote).joined(separator: " ")
+    }
+}
+
+/// Wraps a CommandRunning implementation to emit each exact formatted command
+/// right before execution so both logs and live UI show what is running.
+final class ObservingCommands: CommandRunning, @unchecked Sendable {
+    private let base: CommandRunning
+    private let lock = NSLock()
+    private var currentStep: InstallStep
+    private let onCommand: @Sendable (InstallStep, String) -> Void
+
+    init(base: CommandRunning, initialStep: InstallStep, onCommand: @escaping @Sendable (InstallStep, String) -> Void) {
+        self.base = base
+        self.currentStep = initialStep
+        self.onCommand = onCommand
+    }
+
+    func setStep(_ step: InstallStep) {
+        lock.lock()
+        currentStep = step
+        lock.unlock()
+    }
+
+    func record(_ executable: String, _ arguments: [String]) {
+        lock.lock()
+        let step = currentStep
+        lock.unlock()
+        onCommand(step, ShellCommand.format(executable, arguments))
+    }
+
+    func run(_ executable: String, _ arguments: [String], input: Data?) throws -> Data {
+        record(executable, arguments)
+        return try base.run(executable, arguments, input: input)
+    }
+
+    func runStreaming(_ executable: String, _ arguments: [String], onOutput: @escaping (String) -> Void) throws -> Data {
+        record(executable, arguments)
+        return try base.runStreaming(executable, arguments, onOutput: onOutput)
+    }
+
+    func authenticated(_ executable: String, _ arguments: [String], credentials: Credentials) throws {
+        record(executable, arguments)
+        try base.authenticated(executable, arguments, credentials: credentials)
+    }
+}
+
 /// Commands are argument arrays, never shell text. Credential arguments are not logged.
 public protocol CommandRunning: Sendable {
     func run(_ executable: String, _ arguments: [String], input: Data?) throws -> Data

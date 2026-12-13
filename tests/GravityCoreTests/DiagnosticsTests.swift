@@ -113,3 +113,114 @@ private func temporaryLog() -> URL {
     #expect(DiagnosticLog.destination(for: configuration, effectiveUID: 0) == nil)
     #expect(DiagnosticLog(destination: nil).url == nil)
 }
+
+private final class CommandRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+    func append(_ value: String) { lock.lock(); items.append(value); lock.unlock() }
+    var values: [String] { lock.lock(); defer { lock.unlock() }; return items }
+}
+
+private struct Stage2CommandSpy: CommandRunning {
+    func run(_ executable: String, _ arguments: [String], input: Data?) throws -> Data {
+        if executable == "/usr/bin/bputil" && arguments.first == "-d" {
+            return Data("Current OS environment: one true recoveryOS\nVolume Group: Paired\n".utf8)
+        }
+        if executable == "/usr/sbin/nvram" && arguments == ["-xp"] {
+            return try PropertyListSerialization.data(fromPropertyList: ["boot-args": "keepsyms=1"], format: .xml, options: 0)
+        }
+        return Data()
+    }
+    func authenticated(_ executable: String, _ arguments: [String], credentials: Credentials) throws {}
+}
+
+@Test func shellCommandFormattingAndStage2CommandLoggingWork() throws {
+    #expect(ShellCommand.quote("") == "''")
+    #expect(ShellCommand.quote("/usr/bin/bputil") == "/usr/bin/bputil")
+    #expect(ShellCommand.quote("/Volumes/Gravity Linux") == "'/Volumes/Gravity Linux'")
+    #expect(ShellCommand.quote("it's here") == "'it'\\''s here'")
+    #expect(ShellCommand.format("/sbin/mount", ["-u", "-w", "/Volumes/Gravity Linux"]) == "/sbin/mount -u -w '/Volumes/Gravity Linux'")
+
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("gravity-stage2-cmdlog-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let systemDir = root.appendingPathComponent("Gravity Linux")
+    let resources = systemDir.appendingPathComponent("Finish Installation.app/Contents/Resources")
+    let coreServices = systemDir.appendingPathComponent("System/Library/CoreServices")
+    try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: coreServices, withIntermediateDirectories: true)
+    try Data("boot".utf8).write(to: resources.appendingPathComponent("boot.bin"))
+    try Data("sysver".utf8).write(to: coreServices.appendingPathComponent("SystemVersion-disabled.plist"))
+    try Data("media".utf8).write(to: systemDir.appendingPathComponent(".IAPhysicalMedia"))
+
+    let vgid = "11111111-2222-3333-4444-555555555555"
+    let prebootUUID = "66666666-7777-8888-9999-AAAAAAAAAAAA"
+    let stage2URL = resources.appendingPathComponent("stage2.json")
+    let record: [String: Any] = [
+        "version": 1,
+        "vgid": vgid,
+        "prebootUUID": prebootUUID,
+        "name": "Gravity Linux",
+        "macOSPartitionUUID": "macos-uuid",
+        "partitions": [],
+        "ready": true,
+        "complete": false,
+        "boardProfileID": "j773g",
+        "developerMode": true,
+        "administrator": "alice",
+        "administrators": [
+            ["username": "alice", "realName": "Alice Example", "uid": "AAAA", "volumeOwner": true]
+        ]
+    ]
+    try JSONSerialization.data(withJSONObject: record).write(to: stage2URL)
+
+    let context = try Stage2Context(stage2URL)
+    let manual = context.manualCommands()
+    #expect(manual.contains("/usr/bin/bputil -nc -v \(vgid)"))
+    #expect(manual.contains { $0.hasPrefix("/usr/bin/kmutil configure-boot -c '") && $0.contains("Gravity Linux/Finish Installation.app/Contents/Resources/boot.bin'") })
+    #expect(manual.contains("/usr/sbin/nvram boot-args=-v"))
+    #expect(manual.contains { $0.hasPrefix("/sbin/mount -u -w '") && $0.hasSuffix("Gravity Linux'") })
+    #expect(manual.contains { $0.hasPrefix("/bin/mv -f '") && $0.contains("SystemVersion-disabled.plist'") })
+    #expect(manual.contains { $0.hasPrefix("/bin/mv '") && $0.contains(".IAPhysicalMedia'") })
+
+    let logURL = temporaryLog()
+    defer { try? FileManager.default.removeItem(at: logURL.deletingLastPathComponent()) }
+    let log = DiagnosticLog(destination: logURL, role: "stage2-test", pid: 77)
+    let recorder = CommandRecorder()
+    try context.finalize(
+        commands: Stage2CommandSpy(),
+        credentials: Credentials(username: "alice", password: "super-secret-password"),
+        events: { event in
+            log.event(event)
+            if let command = event.command {
+                recorder.append(command)
+            }
+        }
+    )
+    let emittedCommands = recorder.values
+
+    #expect(emittedCommands.contains("/usr/bin/bputil -d -v \(vgid)"))
+    #expect(emittedCommands.contains("/usr/bin/bputil -nc -v \(vgid)"))
+    #expect(emittedCommands.contains { $0.hasPrefix("/usr/bin/kmutil configure-boot ") })
+    #expect(emittedCommands.contains("/usr/sbin/nvram -xp"))
+    #expect(emittedCommands.contains("/usr/sbin/nvram 'boot-args=keepsyms=1 -v'"))
+    #expect(emittedCommands.contains { $0.hasPrefix("/sbin/mount -u -w ") })
+    #expect(emittedCommands.contains { $0.hasPrefix("/bin/mv -f ") && $0.contains("SystemVersion-disabled.plist") })
+    #expect(emittedCommands.contains { $0.hasPrefix("/bin/mv ") && $0.contains(".IAPhysicalMedia") })
+    for cmd in emittedCommands {
+        #expect(!cmd.contains("super-secret-password"))
+        #expect(!cmd.contains("alice"))
+    }
+
+    let logText = try String(contentsOf: logURL, encoding: .utf8)
+    #expect(logText.contains("cmd: /usr/bin/bputil -nc -v \(vgid)"))
+    #expect(logText.contains("cmd: /usr/bin/kmutil configure-boot "))
+    #expect(logText.contains("cmd: /usr/sbin/nvram 'boot-args=keepsyms=1 -v'"))
+    #expect(!logText.contains("super-secret-password"))
+    #expect(!logText.contains("alice"))
+
+    // Verify Stage2Status decodes legacy JSON missing manualCommands and encodes command events.
+    let legacyStatus = try JSONDecoder().decode(Stage2Status.self, from: Data(#"{"name":"Gravity Linux","ready":true,"in1TR":true,"paired":true,"complete":false}"#.utf8))
+    #expect(legacyStatus.manualCommands.isEmpty)
+    let encoded = InstallerAPIServer.encodeEvent(InstallEvent(.securityPolicy, command: "/usr/bin/bputil -nc -v \(vgid)"))
+    #expect(encoded["command"] as? String == "/usr/bin/bputil -nc -v \(vgid)")
+}

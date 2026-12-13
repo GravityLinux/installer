@@ -107,6 +107,15 @@ final class TerminalOutput: @unchecked Sendable {
             return
         }
         lock.lock(); defer { lock.unlock() }
+        if let command = event.command {
+            if inlineBarActive {
+                print("")
+                inlineBarActive = false
+            }
+            print("  \(style.dim("$ \(command)"))")
+            fflush(stdout)
+            return
+        }
         let isNewStep = activeStep != event.step || activeTitle != event.title
         if isNewStep {
             if inlineBarActive {

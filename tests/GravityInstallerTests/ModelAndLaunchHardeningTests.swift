@@ -268,4 +268,13 @@ import GravityCore
     #expect(TerminalClient.isRetryableCredentialError(InstallerError("Use your macOS short username ‘alice’ instead of your full name ‘Alice Example’.")))
     #expect(TerminalClient.isRetryableCredentialError(InstallerError("‘bob’ is a macOS administrator, but it is not a Mac owner (Volume Owner).")))
     #expect(TerminalClient.isRetryableCredentialError(InstallerError("Incorrect password for Mac owner account ‘alice’.")))
+
+    // Stage2Status populates manualCommands and InstallerModel logs command events without clobbering progress title.
+    #expect(model.stage2?.manualCommands.contains("/usr/bin/bputil -nc -v 00000000-1111-2222-3333-444444444444") == true)
+    #expect(model.stage2?.manualCommands.contains { $0.hasPrefix("/usr/bin/kmutil configure-boot ") } == true)
+    model.receive(InstallEvent(.securityPolicy))
+    model.receive(InstallEvent(.securityPolicy, command: "/usr/bin/bputil -nc -v 00000000-1111-2222-3333-444444444444"))
+    #expect(model.progress.step == .securityPolicy)
+    #expect(model.progress.title == InstallStep.securityPolicy.title)
+    #expect(model.details.last == "$ /usr/bin/bputil -nc -v 00000000-1111-2222-3333-444444444444")
 }

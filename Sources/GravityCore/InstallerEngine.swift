@@ -642,27 +642,48 @@ private final class EngineState: @unchecked Sendable {
     func stage2Status() throws -> Stage2Status {
         if configuration.demo {
             let demoAdmin = AdministratorAccount(username: "demo", realName: "Demo User", uid: "DEMO-UID", volumeOwner: true)
-            return Stage2Status(name: "Gravity Linux", ready: true, in1TR: true, paired: true, complete: false, board: try demoBoard().presentation, boardProfileID: try demoBoard().id, administrator: "demo", administrators: [demoAdmin])
+            let demoCommands = [
+                "/usr/bin/bputil -nc -v 00000000-0000-0000-0000-000000000000",
+                "/usr/bin/kmutil configure-boot -c '/Volumes/Gravity Linux/Finish Installation.app/Contents/Resources/boot.bin' --raw --entry-point 2048 --lowest-virtual-address 0 -v '/Volumes/Gravity Linux'",
+                "/sbin/mount -u -w '/Volumes/Gravity Linux'",
+                "/bin/mv -f '/Volumes/Gravity Linux/System/Library/CoreServices/SystemVersion-disabled.plist' '/Volumes/Gravity Linux/System/Library/CoreServices/SystemVersion.plist'",
+                "/bin/mv '/Volumes/Gravity Linux/.IAPhysicalMedia' '/Volumes/Gravity Linux/IAPhysicalMedia-disabled.plist'",
+            ]
+            return Stage2Status(name: "Gravity Linux", ready: true, in1TR: true, paired: true, complete: false, board: try demoBoard().presentation, boardProfileID: try demoBoard().id, administrator: "demo", administrators: [demoAdmin], manualCommands: demoCommands)
         }
         guard let url = configuration.stage2URL else { throw InstallerError("Pass --stage2 with the installed stage2.json path") }
         let context = try Stage2Context(url, boards: boards, developer: configuration.boardDeveloper)
         let (accounts, ownerSource) = context.ownerAccountsWithSource(commands: commands)
         let defaultAdmin = context.defaultAdministrator(accounts: accounts)
         let validOwners = accounts.filter(\.volumeOwner).count
+        let manualCommands = context.manualCommands()
         if geteuid() != 0 {
             log.note("stage2-status", [("ready", "\(context.record.ready)"), ("in1TR", "false"), ("paired", "false"), ("complete", "\(context.record.complete)"), ("ownerSource", ownerSource), ("owners", "\(validOwners)"), ("hasDefaultAdmin", "\(!defaultAdmin.isEmpty)")])
-            return Stage2Status(name: context.record.name, ready: context.record.ready, in1TR: false, paired: false, complete: context.record.complete, board: context.board.presentation, boardProfileID: context.board.id, developerMode: context.record.developerMode == true, administrator: defaultAdmin, administrators: accounts)
+            return Stage2Status(name: context.record.name, ready: context.record.ready, in1TR: false, paired: false, complete: context.record.complete, board: context.board.presentation, boardProfileID: context.board.id, developerMode: context.record.developerMode == true, administrator: defaultAdmin, administrators: accounts, manualCommands: manualCommands)
         }
+        log.command(ShellCommand.format("/usr/bin/bputil", ["-d", "-v", context.record.vgid]))
         let policy = try context.status(commands: commands)
         let in1TR = MacSystem.environment(policy) == "one true recoveryOS"
         let paired = policy.contains(": Paired")
         log.note("stage2-status", [("ready", "\(context.record.ready)"), ("in1TR", "\(in1TR)"), ("paired", "\(paired)"), ("complete", "\(context.record.complete)"), ("ownerSource", ownerSource), ("owners", "\(validOwners)"), ("hasDefaultAdmin", "\(!defaultAdmin.isEmpty)")])
-        return Stage2Status(name: context.record.name, ready: context.record.ready, in1TR: in1TR, paired: paired, complete: context.record.complete, board: context.board.presentation, boardProfileID: context.board.id, developerMode: context.record.developerMode == true, administrator: defaultAdmin, administrators: accounts)
+        return Stage2Status(name: context.record.name, ready: context.record.ready, in1TR: in1TR, paired: paired, complete: context.record.complete, board: context.board.presentation, boardProfileID: context.board.id, developerMode: context.record.developerMode == true, administrator: defaultAdmin, administrators: accounts, manualCommands: manualCommands)
     }
 
     func finalize(credentials: Credentials) throws {
         if configuration.demo {
-            for step in [InstallStep.check1TR, .securityPolicy, .registerBoot, .finish, .complete] { events(InstallEvent(step)); Thread.sleep(forTimeInterval: 0.2) }; return
+            let demoSteps: [(InstallStep, String?)] = [
+                (.check1TR, "/usr/bin/bputil -d -v 00000000-0000-0000-0000-000000000000"),
+                (.securityPolicy, "/usr/bin/bputil -nc -v 00000000-0000-0000-0000-000000000000"),
+                (.registerBoot, "/usr/bin/kmutil configure-boot -c '/Volumes/Gravity Linux/Finish Installation.app/Contents/Resources/boot.bin' --raw --entry-point 2048 --lowest-virtual-address 0 -v '/Volumes/Gravity Linux'"),
+                (.finish, "/sbin/mount -u -w '/Volumes/Gravity Linux'"),
+                (.complete, nil),
+            ]
+            for (step, cmd) in demoSteps {
+                events(InstallEvent(step))
+                if let cmd { events(InstallEvent(step, command: cmd)) }
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+            return
         }
         try root(); guard let url = configuration.stage2URL else { throw InstallerError("No stage2 configuration") }
         let lock = try MutationLock(); defer { withExtendedLifetime(lock) {} }
@@ -1011,6 +1032,7 @@ public struct Stage2Status: Codable, Sendable {
     public var developerMode: Bool = false
     public var administrator: String = ""
     public var administrators: [AdministratorAccount] = []
+    public var manualCommands: [String] = []
 
     public init(
         name: String,
@@ -1022,7 +1044,8 @@ public struct Stage2Status: Codable, Sendable {
         boardProfileID: String? = nil,
         developerMode: Bool = false,
         administrator: String = "",
-        administrators: [AdministratorAccount] = []
+        administrators: [AdministratorAccount] = [],
+        manualCommands: [String] = []
     ) {
         self.name = name
         self.ready = ready
@@ -1034,10 +1057,11 @@ public struct Stage2Status: Codable, Sendable {
         self.developerMode = developerMode
         self.administrator = administrator
         self.administrators = administrators
+        self.manualCommands = manualCommands
     }
 
     enum CodingKeys: String, CodingKey {
-        case name, ready, in1TR, paired, complete, board, boardProfileID, developerMode, administrator, administrators
+        case name, ready, in1TR, paired, complete, board, boardProfileID, developerMode, administrator, administrators, manualCommands
     }
 
     public init(from decoder: Decoder) throws {
@@ -1052,6 +1076,7 @@ public struct Stage2Status: Codable, Sendable {
         developerMode = try c.decodeIfPresent(Bool.self, forKey: .developerMode) ?? false
         administrator = try c.decodeIfPresent(String.self, forKey: .administrator) ?? ""
         administrators = try c.decodeIfPresent([AdministratorAccount].self, forKey: .administrators) ?? []
+        manualCommands = try c.decodeIfPresent([String].self, forKey: .manualCommands) ?? []
     }
 }
 

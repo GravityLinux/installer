@@ -247,7 +247,7 @@ private final class PrivilegedProcess: @unchecked Sendable {
             let frame = try next(deadline: deadline)
             if frame["type"] as? String == "event", let name = frame["step"] as? String, let step = InstallStep(rawValue: name) {
                 if Self.mutatingSteps.contains(step) { sawMutatingEvent = true }
-                events(InstallEvent(step, fraction: frame["fraction"] as? Double, detail: frame["detail"] as? String, help: frame["help"] as? String, title: frame["title"] as? String))
+                events(InstallEvent(step, fraction: frame["fraction"] as? Double, detail: frame["detail"] as? String, command: frame["command"] as? String, help: frame["help"] as? String, title: frame["title"] as? String))
                 continue
             }
             guard frame["id"] as? String == id else { continue }
@@ -331,6 +331,7 @@ public enum InstallerAPIServer {
         var result: [String: Any] = ["type": "event", "version": 1, "step": event.step.rawValue, "title": event.title, "help": event.help]
         if let fraction = event.fraction { result["fraction"] = fraction }
         if let detail = event.detail { result["detail"] = detail }
+        if let command = event.command { result["command"] = command }
         return result
     }
 

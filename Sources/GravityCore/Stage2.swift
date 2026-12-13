@@ -158,50 +158,93 @@ struct Stage2Context {
         }
         return validOwners.first?.username ?? record.administrator ?? ""
     }
+    func manualCommands() -> [String] {
+        var result: [String] = [
+            ShellCommand.format("/usr/bin/bputil", ["-nc", "-v", record.vgid])
+        ]
+        let isc = URL(fileURLWithPath: "/System/Volumes/iSCPreboot/\(record.vgid)")
+        if fm.fileExists(atPath: isc.appending("boot").path) {
+            result.append(ShellCommand.format("/usr/sbin/diskutil", ["mount", record.prebootUUID]))
+            result.append(ShellCommand.format("/bin/cp", ["-R", "/System/Volumes/Preboot/\(record.vgid)/var/.", isc.appending("var").path + "/"]))
+        }
+        let kmutilArgs = board.boot.registration.arguments(bootObject: resources.appending("boot.bin"), system: system)
+        result.append(ShellCommand.format("/usr/bin/kmutil", kmutilArgs))
+        if developerMode {
+            result.append(ShellCommand.format("/usr/sbin/nvram", ["boot-args=-v"]))
+        }
+        result.append(ShellCommand.format("/sbin/mount", ["-u", "-w", system.path]))
+        let disabled = system.appending("System/Library/CoreServices/SystemVersion-disabled.plist")
+        let enabled = system.appending("System/Library/CoreServices/SystemVersion.plist")
+        if fm.fileExists(atPath: disabled.path) || !fm.fileExists(atPath: enabled.path) {
+            result.append(ShellCommand.format("/bin/mv", ["-f", disabled.path, enabled.path]))
+        }
+        let media = system.appending(".IAPhysicalMedia")
+        let disabledMedia = system.appending("IAPhysicalMedia-disabled.plist")
+        if fm.fileExists(atPath: media.path) || !fm.fileExists(atPath: disabledMedia.path) {
+            result.append(ShellCommand.format("/bin/mv", [media.path, disabledMedia.path]))
+        }
+        return result
+    }
     func validate(commands: CommandRunning) throws {
         try require(record.ready, "The first installation stage is incomplete; finalization cannot continue")
         let policy = try status(commands: commands)
         try require(policy.contains(": Paired"), "Start the recovery environment paired with \(record.name). Shut down and choose \(record.name) in startup options.")
         try require(MacSystem.environment(policy) == "one true recoveryOS", "Hold the power button continuously from power off until startup options appear. Finalization requires One True Recovery (1TR).")
     }
-    func finalize(commands: CommandRunning, credentials: Credentials, events: EventSink, note: ((String, [(String, String)]) -> Void)? = nil) throws {
-        events(InstallEvent(.check1TR)); try validate(commands: commands)
-        let (accounts, source) = ownerAccountsWithSource(commands: commands)
+    func finalize(commands: CommandRunning, credentials: Credentials, events: @escaping EventSink, note: ((String, [(String, String)]) -> Void)? = nil) throws {
+        let observed = ObservingCommands(base: commands, initialStep: .check1TR) { step, command in
+            events(InstallEvent(step, command: command))
+        }
+        func beginStep(_ step: InstallStep) {
+            observed.setStep(step)
+            events(InstallEvent(step))
+        }
+        beginStep(.check1TR); try validate(commands: observed)
+        let (accounts, source) = ownerAccountsWithSource(commands: observed)
         let validOwners = accounts.filter(\.volumeOwner).count
         note?("stage2-auth-preflight", [("source", source), ("records", "\(accounts.count)"), ("owners", "\(validOwners)")])
         try MachineOwner.validateCredentials(credentials, accounts: accounts, stage2: true)
         try InstallPreflight.validateISCPrebootFreeSpace()
-        events(InstallEvent(.securityPolicy))
+        beginStep(.securityPolicy)
         let bputilStart = Date()
-        try commands.authenticated("/usr/bin/bputil", ["-nc", "-v", record.vgid], credentials: credentials)
+        try observed.authenticated("/usr/bin/bputil", ["-nc", "-v", record.vgid], credentials: credentials)
         note?("stage2-bputil", [("result", "ok"), ("ms", "\(Int(Date().timeIntervalSince(bputilStart) * 1000))")])
         // Only mark mutation once bputil -nc succeeds; wrong administrator logins
         // rejected by bputil leave the startup policy unchanged.
         do {
             let isc = URL(fileURLWithPath: "/System/Volumes/iSCPreboot/\(record.vgid)")
             if fm.fileExists(atPath: isc.appending("boot").path) {
-                events(InstallEvent(.externalPreboot))
-                let disk = DiskManager(commands: commands); let preboot = try disk.mount(record.prebootUUID)
-                try copyMergingDirectory(preboot.appending("\(record.vgid)/var"), isc.appending("var"))
+                beginStep(.externalPreboot)
+                let disk = DiskManager(commands: observed); let preboot = try disk.mount(record.prebootUUID)
+                let prebootVar = preboot.appending("\(record.vgid)/var")
+                let iscVar = isc.appending("var")
+                observed.record("/bin/cp", ["-R", prebootVar.path + "/.", iscVar.path + "/"])
+                try copyMergingDirectory(prebootVar, iscVar)
             }
-            events(InstallEvent(.registerBoot))
+            beginStep(.registerBoot)
             let args = board.boot.registration.arguments(bootObject: resources.appending("boot.bin"), system: system)
             let kmutilStart = Date()
-            try commands.authenticated("/usr/bin/kmutil", args, credentials: credentials)
+            try observed.authenticated("/usr/bin/kmutil", args, credentials: credentials)
             note?("stage2-kmutil", [("result", "ok"), ("ms", "\(Int(Date().timeIntervalSince(kmutilStart) * 1000))")])
-            events(InstallEvent(.finish))
+            beginStep(.finish)
             if developerMode {
-                Stage2BootArgs.ensureVerbose(commands: commands)
+                Stage2BootArgs.ensureVerbose(commands: observed)
             }
-            _ = try commands.run("/sbin/mount", ["-u", "-w", system.path], input: nil)
+            _ = try observed.run("/sbin/mount", ["-u", "-w", system.path], input: nil)
             // Restore SystemVersion.plist BEFORE removing .IAPhysicalMedia so a
             // failure between the two never leaves a stub missing both markers.
             let disabled = system.appending("System/Library/CoreServices/SystemVersion-disabled.plist")
             if fm.fileExists(atPath: disabled.path) {
-                try copy(disabled, system.appending("System/Library/CoreServices/SystemVersion.plist")); try fm.removeItem(at: disabled)
+                let enabled = system.appending("System/Library/CoreServices/SystemVersion.plist")
+                observed.record("/bin/mv", ["-f", disabled.path, enabled.path])
+                try copy(disabled, enabled); try fm.removeItem(at: disabled)
             }
             let media = system.appending(".IAPhysicalMedia")
-            if fm.fileExists(atPath: media.path) { try copy(media, system.appending("IAPhysicalMedia-disabled.plist")); try fm.removeItem(at: media) }
+            if fm.fileExists(atPath: media.path) {
+                let disabledMedia = system.appending("IAPhysicalMedia-disabled.plist")
+                observed.record("/bin/mv", [media.path, disabledMedia.path])
+                try copy(media, disabledMedia); try fm.removeItem(at: media)
+            }
             var finished = record; finished.complete = true
             try write(JSONEncoder().encode(finished), to: configURL)
             events(InstallEvent(.complete, fraction: 1))

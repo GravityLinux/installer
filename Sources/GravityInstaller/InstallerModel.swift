@@ -25,6 +25,7 @@ enum FailureOperation: Sendable { case inspect, install, repair, upgrade, uninst
     @Published var credentialsSheet = false
     @Published var busy = false
     @Published var showDetails = false
+    @Published var showManualCommands = false
     @Published var targetID = ""
     @Published var softwareID = ""
     @Published var volumeName = "Gravity Linux"
@@ -95,6 +96,11 @@ enum FailureOperation: Sendable { case inspect, install, repair, upgrade, uninst
     }
 
     func receive(_ event: InstallEvent) {
+        if let command = event.command {
+            details.append("$ " + command)
+            if details.count > 300 { details.removeFirst() }
+            return
+        }
         progress = event
         if lastStep != event.step || lastOperationTitle != event.title || lastOperationDetail != event.detail {
             details.append(event.title + (event.detail.map { ": " + $0 } ?? ""))
@@ -248,6 +254,7 @@ enum FailureOperation: Sendable { case inspect, install, repair, upgrade, uninst
         password = ""; credentialsSheet = false; screen = .installing; busy = true; details = []; lastStep = nil; lastOperationTitle = nil; lastOperationDetail = nil
         changesMayHaveStarted = false
         if stage2 != nil {
+            showDetails = true
             failureTitle = "Couldn’t finish installation"
             failureOperation = .stage2
         } else if let op = maintenance?.operation {

@@ -104,10 +104,11 @@ public struct InstallEvent: Codable, Sendable {
     public let step: InstallStep
     public let fraction: Double?
     public let detail: String?
+    public let command: String?
     public let boardHelp: String?
     public let operationTitle: String?
-    public init(_ step: InstallStep, fraction: Double? = nil, detail: String? = nil, help: String? = nil, title: String? = nil) {
-        self.step = step; self.fraction = fraction; self.detail = detail; self.boardHelp = help; self.operationTitle = title
+    public init(_ step: InstallStep, fraction: Double? = nil, detail: String? = nil, command: String? = nil, help: String? = nil, title: String? = nil) {
+        self.step = step; self.fraction = fraction; self.detail = detail; self.command = command; self.boardHelp = help; self.operationTitle = title
     }
     public var help: String { boardHelp ?? step.help }
     public var title: String { operationTitle ?? step.title }
