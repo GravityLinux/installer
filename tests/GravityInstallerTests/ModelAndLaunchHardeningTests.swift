@@ -272,9 +272,19 @@ import GravityCore
     // Stage2Status populates manualCommands and InstallerModel logs command events without clobbering progress title.
     #expect(model.stage2?.manualCommands.contains("/usr/bin/bputil -nc -v 00000000-1111-2222-3333-444444444444") == true)
     #expect(model.stage2?.manualCommands.contains { $0.hasPrefix("/usr/bin/kmutil configure-boot ") } == true)
+    #expect(model.stage2?.manualCommands.last == "/sbin/reboot")
+    let formattedManual = TerminalClient.formatManualCommands(model.stage2?.manualCommands ?? [], style: TerminalStyle(colorEnabled: false))
+    #expect(formattedManual.contains("Manual commands:"))
+    #expect(formattedManual.contains("  /usr/bin/bputil -nc -v 00000000-1111-2222-3333-444444444444"))
+    #expect(formattedManual.contains("  /sbin/reboot"))
     model.receive(InstallEvent(.securityPolicy))
     model.receive(InstallEvent(.securityPolicy, command: "/usr/bin/bputil -nc -v 00000000-1111-2222-3333-444444444444"))
     #expect(model.progress.step == .securityPolicy)
     #expect(model.progress.title == InstallStep.securityPolicy.title)
     #expect(model.details.last == "$ /usr/bin/bputil -nc -v 00000000-1111-2222-3333-444444444444")
+    // Post-mutation Stage 2 failure keeps manualCommands available for the failure screen fallback.
+    model.failureOperation = .stage2
+    model.handleExecutionError(InstallerError("kmutil failed", didBeginMutation: true))
+    #expect(model.screen == .failure)
+    #expect(model.stage2?.manualCommands.isEmpty == false)
 }

@@ -351,8 +351,16 @@ enum TerminalClient {
                 if !validOwners.isEmpty {
                     print(style.dim("Mac owner (Volume Owner) account(s): \(MachineOwner.formatList(validOwners))"))
                 }
-                try await runAuthenticated(defaultAdministrator: status.administrator, demo: options.configuration.demo, style: style) { auth in
-                    try await session.finalize(credentials: auth)
+                do {
+                    try await runAuthenticated(defaultAdministrator: status.administrator, demo: options.configuration.demo, style: style) { auth in
+                        try await session.finalize(credentials: auth)
+                    }
+                } catch {
+                    output.finishActiveLine()
+                    if !status.manualCommands.isEmpty {
+                        print("\n\(formatManualCommands(status.manualCommands, style: style))\n")
+                    }
+                    throw error
                 }
                 output.finishActiveLine()
             }
@@ -446,6 +454,12 @@ enum TerminalClient {
             print("\n\(restartGuide(name, style: style))")
         }
         if try prompt("Shut down now? y/N", style: style).lowercased() == "y" { try await session.powerOff(restart: false) }
+    }
+
+    static func formatManualCommands(_ commands: [String], style: TerminalStyle = .detect()) -> String {
+        let header = style.bold("Manual commands:")
+        let lines = commands.map { "  \(style.dim($0))" }.joined(separator: "\n")
+        return "\(header)\n\(lines)"
     }
 
     static func restartGuide(_ name: String, style: TerminalStyle = .detect()) -> String {

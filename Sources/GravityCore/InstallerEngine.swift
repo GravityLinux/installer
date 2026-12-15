@@ -648,6 +648,7 @@ private final class EngineState: @unchecked Sendable {
                 "/sbin/mount -u -w '/Volumes/Gravity Linux'",
                 "/bin/mv -f '/Volumes/Gravity Linux/System/Library/CoreServices/SystemVersion-disabled.plist' '/Volumes/Gravity Linux/System/Library/CoreServices/SystemVersion.plist'",
                 "/bin/mv '/Volumes/Gravity Linux/.IAPhysicalMedia' '/Volumes/Gravity Linux/IAPhysicalMedia-disabled.plist'",
+                "/sbin/reboot",
             ]
             return Stage2Status(name: "Gravity Linux", ready: true, in1TR: true, paired: true, complete: false, board: try demoBoard().presentation, boardProfileID: try demoBoard().id, administrator: "demo", administrators: [demoAdmin], manualCommands: demoCommands)
         }

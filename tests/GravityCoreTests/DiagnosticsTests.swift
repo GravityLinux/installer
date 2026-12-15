@@ -181,6 +181,20 @@ private struct Stage2CommandSpy: CommandRunning {
     #expect(manual.contains { $0.hasPrefix("/sbin/mount -u -w '") && $0.hasSuffix("Gravity Linux'") })
     #expect(manual.contains { $0.hasPrefix("/bin/mv -f '") && $0.contains("SystemVersion-disabled.plist'") })
     #expect(manual.contains { $0.hasPrefix("/bin/mv '") && $0.contains(".IAPhysicalMedia'") })
+    #expect(manual.last == "/sbin/reboot")
+
+    // External Preboot copy resolves mount point dynamically via diskutil info and passes sh -n.
+    let fakeISC = root.appendingPathComponent("fake-iSCPreboot")
+    try FileManager.default.createDirectory(at: fakeISC.appendingPathComponent("\(vgid)/boot"), withIntermediateDirectories: true)
+    let externalManual = context.manualCommands(iscPrebootRoot: fakeISC)
+    #expect(externalManual.contains("/usr/sbin/diskutil mount \(prebootUUID)"))
+    #expect(externalManual.contains { $0.hasPrefix("/bin/cp -R \"$(/usr/sbin/diskutil info \(prebootUUID) |") && $0.contains("/\(vgid)/var/.\"") })
+    let syntaxCheck = Process()
+    syntaxCheck.executableURL = URL(fileURLWithPath: "/bin/sh")
+    syntaxCheck.arguments = ["-n", "-c", externalManual.joined(separator: "\n")]
+    try syntaxCheck.run()
+    syntaxCheck.waitUntilExit()
+    #expect(syntaxCheck.terminationStatus == 0)
 
     let logURL = temporaryLog()
     defer { try? FileManager.default.removeItem(at: logURL.deletingLastPathComponent()) }

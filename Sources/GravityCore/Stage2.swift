@@ -158,14 +158,15 @@ struct Stage2Context {
         }
         return validOwners.first?.username ?? record.administrator ?? ""
     }
-    func manualCommands() -> [String] {
+    func manualCommands(iscPrebootRoot: URL = URL(fileURLWithPath: "/System/Volumes/iSCPreboot")) -> [String] {
         var result: [String] = [
             ShellCommand.format("/usr/bin/bputil", ["-nc", "-v", record.vgid])
         ]
-        let isc = URL(fileURLWithPath: "/System/Volumes/iSCPreboot/\(record.vgid)")
+        let isc = iscPrebootRoot.appending(record.vgid)
         if fm.fileExists(atPath: isc.appending("boot").path) {
             result.append(ShellCommand.format("/usr/sbin/diskutil", ["mount", record.prebootUUID]))
-            result.append(ShellCommand.format("/bin/cp", ["-R", "/System/Volumes/Preboot/\(record.vgid)/var/.", isc.appending("var").path + "/"]))
+            let prebootMount = "$(/usr/sbin/diskutil info \(ShellCommand.quote(record.prebootUUID)) | /usr/bin/awk -F': *' '/Mount Point:/{print $2; exit}')"
+            result.append("/bin/cp -R \"\(prebootMount)/\(record.vgid)/var/.\" \(ShellCommand.quote(isc.appending("var").path + "/"))")
         }
         let kmutilArgs = board.boot.registration.arguments(bootObject: resources.appending("boot.bin"), system: system)
         result.append(ShellCommand.format("/usr/bin/kmutil", kmutilArgs))
@@ -183,6 +184,7 @@ struct Stage2Context {
         if fm.fileExists(atPath: media.path) || !fm.fileExists(atPath: disabledMedia.path) {
             result.append(ShellCommand.format("/bin/mv", [media.path, disabledMedia.path]))
         }
+        result.append("/sbin/reboot")
         return result
     }
     func validate(commands: CommandRunning) throws {

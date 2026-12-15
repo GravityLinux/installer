@@ -159,7 +159,7 @@ private typealias T = InstallerTheme
                 }
             }
         case .failure:
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: model.showManualCommands ? 14 : 20) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(model.failureTitle).font(T.font(24, .semibold)).tracking(-0.24)
                     Text(model.error ?? "An unexpected error occurred.").font(T.font(14)).foregroundStyle(T.muted).lineSpacing(4).padding(.vertical, 2).frame(maxWidth: 480, alignment: .leading).textSelection(.enabled)
@@ -179,16 +179,19 @@ private typealias T = InstallerTheme
                     }
                     if !model.details.isEmpty {
                         ScrollView {
-                            Text(model.details.joined(separator: "\n"))
-                                .font(T.mono(11))
+                            Text(verbatim: model.details.joined(separator: "\n"))
+                                .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(T.muted)
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(12)
                         }
-                        .frame(maxHeight: 160)
+                        .frame(maxHeight: model.showManualCommands ? 92 : 160)
                         .background(T.surface, in: RoundedRectangle(cornerRadius: 12))
                     }
+                }
+                if model.failureOperation == .stage2, let commands = model.stage2?.manualCommands, !commands.isEmpty {
+                    manualCommandsSection(commands, maxHeight: 132)
                 }
                 Spacer(minLength: 0)
             }
@@ -337,7 +340,7 @@ private typealias T = InstallerTheme
         }
     }
     private var installation: some View {
-        VStack(alignment: .leading, spacing: 24) {
+        VStack(alignment: .leading, spacing: model.stage2 != nil && model.showManualCommands ? 16 : 24) {
             Spacer(minLength: 0)
             Text(model.stage2 != nil ? "Finishing installation" : model.maintenance != nil ? model.progress.title : "Installing Gravity Linux").font(T.font(24, .semibold)).tracking(-0.24).fixedSize(horizontal: false, vertical: true)
             VStack(spacing: 10) {
@@ -354,8 +357,8 @@ private typealias T = InstallerTheme
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(model.details.joined(separator: "\n"))
-                                .font(T.mono(12))
+                            Text(verbatim: model.details.joined(separator: "\n"))
+                                .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(T.muted)
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -367,8 +370,11 @@ private typealias T = InstallerTheme
                         proxy.scrollTo("details-bottom", anchor: .bottom)
                     }
                 }
-                .frame(height: model.stage2 != nil ? 170 : 130)
+                .frame(height: model.stage2 != nil ? (model.showManualCommands ? 105 : 170) : 130)
                 .background(T.surface, in: RoundedRectangle(cornerRadius: 12))
+            }
+            if model.stage2 != nil, let commands = model.stage2?.manualCommands, !commands.isEmpty {
+                manualCommandsSection(commands, showOpenTerminal: false, maxHeight: 135)
             }
             Spacer(minLength: 0)
         }
@@ -432,8 +438,8 @@ private typealias T = InstallerTheme
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Recent commands").font(T.font(12, .medium)).foregroundStyle(T.muted)
                         ScrollView {
-                            Text(model.details.joined(separator: "\n"))
-                                .font(T.mono(11))
+                            Text(verbatim: model.details.joined(separator: "\n"))
+                                .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(T.muted)
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -444,26 +450,37 @@ private typealias T = InstallerTheme
                     }
                 }
                 if let commands = model.stage2?.manualCommands, !commands.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Button(model.showManualCommands ? "Hide manual commands" : "Show manual commands") {
-                            model.showManualCommands.toggle()
-                        }.buttonStyle(.plain).font(T.font(13)).foregroundStyle(T.accent)
-                        if model.showManualCommands {
-                            ScrollView {
-                                Text(commands.joined(separator: "\n"))
-                                    .font(T.mono(11))
-                                    .foregroundStyle(T.muted)
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(12)
-                            }
-                            .frame(maxHeight: 130)
-                            .background(T.surface, in: RoundedRectangle(cornerRadius: 12))
-                        }
-                    }
+                    manualCommandsSection(commands, maxHeight: 165)
                 }
             }
             Spacer(minLength: 0)
+        }
+    }
+    private func manualCommandsSection(_ commands: [String], showOpenTerminal: Bool = true, maxHeight: CGFloat = 150) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Button(model.showManualCommands ? "Hide manual commands" : "Show manual commands") {
+                    model.showManualCommands.toggle()
+                }.buttonStyle(.plain).font(T.font(13)).foregroundStyle(T.accent)
+                if model.showManualCommands && showOpenTerminal {
+                    Spacer()
+                    Button("Open Terminal") {
+                        GravityApp.openTerminal()
+                    }.buttonStyle(.plain).font(T.font(12)).foregroundStyle(T.accent)
+                }
+            }
+            if model.showManualCommands {
+                ScrollView {
+                    Text(verbatim: commands.joined(separator: "\n"))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(T.muted)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                }
+                .frame(maxHeight: maxHeight)
+                .background(T.surface, in: RoundedRectangle(cornerRadius: 12))
+            }
         }
     }
     private var complete: some View {
@@ -517,7 +534,7 @@ private typealias T = InstallerTheme
         case .uninstall:
             return "Some Gravity Linux partitions may already have been removed. Click “Check This Mac Again” to inspect what remains, or use Disk Utility to remove any leftover Gravity Linux partitions and expand Macintosh HD. Full log: /var/log/gravity-installer.log"
         case .stage2:
-            return "Boot registration did not complete; your macOS installation is unaffected. Click “Check This Mac Again” to retry finalization, or restart into macOS and choose Repair. Full log: /var/log/gravity-installer.log"
+            return "Boot registration did not complete; your macOS installation is unaffected. Click “Check This Mac Again” to retry, open Terminal to run the manual commands below, or restart into macOS and choose Repair. Full log: /var/log/gravity-installer.log"
         case .inspect:
             return "Review the details below and click “Check This Mac Again”. Full log: /var/log/gravity-installer.log"
         }

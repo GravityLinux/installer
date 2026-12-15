@@ -149,6 +149,7 @@ enum FailureOperation: Sendable { case inspect, install, repair, upgrade, uninst
         case .installing: return stage2 == nil ? 4 : 6
         case .restart: return 5
         case .finalize: return stage2?.in1TR == true && stage2?.paired == true ? 6 : 5
+        case .failure: return failureOperation == .stage2 ? 6 : 0
         case .complete: return -1
         default: return 0
         }

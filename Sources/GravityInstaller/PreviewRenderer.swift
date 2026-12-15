@@ -17,18 +17,35 @@ import GravityCore
         let status = try await model.engine.stage2Status()
         let screens: [(String, Screen)] = [("checking", .checking), ("existing", .existing), ("welcome", .welcome), ("safety", .welcome),
             ("storage", .storage), ("software", .software), ("review", .review), ("installing", .installing), ("restart", .restart),
-            ("macos-instead", .finalize), ("finalize", .finalize), ("administrator", .finalize), ("complete", .complete),
+            ("macos-instead", .finalize), ("finalize", .finalize), ("finalize-manual", .finalize), ("administrator", .finalize),
+            ("stage2-installing-manual", .installing), ("stage2-failure-manual", .failure), ("complete", .complete),
             ("software-developer", .software), ("unsupported", .unsupported), ("developer-board", .unsupported)]
         for (name, screen) in screens {
             model.screen = screen; model.safety = name == "safety"; model.credentialsSheet = name == "administrator"
             model.stage2 = nil; model.inspection = inspection; model.developer = name == "software-developer"
+            model.showDetails = false; model.showManualCommands = false; model.details = []
+            model.error = nil; model.changesMayHaveStarted = false; model.failureOperation = .inspect
             model.sizeGB = name == "storage" ? 0 : 120
             if name == "existing" {
                 model.inspection = try changing(inspection, ["existing": [["id": "demo-existing", "name": "Gravity Linux", "needsFinalization": false, "canUninstall": true]]])
                 model.selectedExisting = "demo-existing"
             }
-            if screen == .installing { model.progress = InstallEvent(.systemFiles, fraction: 0.64); model.details = ["Resized Macintosh HD to 374 GB", "Created Gravity Linux partition (120 GB)", "Downloaded the selected Linux image", "Copying system files"] }
-            if screen == .finalize { model.stage2 = name == "macos-instead" ? try changing(status, ["in1TR": false, "paired": false]) : status }
+            if name == "installing" { model.progress = InstallEvent(.systemFiles, fraction: 0.64); model.details = ["Resized Macintosh HD to 374 GB", "Created Gravity Linux partition (120 GB)", "Downloaded the selected Linux image", "Copying system files"] }
+            if name == "stage2-installing-manual" {
+                model.stage2 = status; model.showDetails = true; model.showManualCommands = true
+                model.progress = InstallEvent(.securityPolicy)
+                model.details = ["Checking One True Recovery", "$ /usr/bin/bputil -d -v 00000000-0000-0000-0000-000000000000", "Updating startup security policy", "$ /usr/bin/bputil -nc -v 00000000-0000-0000-0000-000000000000"]
+            }
+            if name == "stage2-failure-manual" {
+                model.stage2 = status; model.failureTitle = "Couldn’t finish installation"; model.failureOperation = .stage2
+                model.changesMayHaveStarted = true; model.showManualCommands = true
+                model.error = "kmutil authentication or boot registration failed (1): Unable to configure boot object"
+                model.details = ["$ /usr/bin/bputil -nc -v 00000000-0000-0000-0000-000000000000", "$ /usr/bin/kmutil configure-boot -c '/Volumes/Gravity Linux/Finish Installation.app/Contents/Resources/boot.bin' --raw --entry-point 2048 --lowest-virtual-address 0 -v '/Volumes/Gravity Linux'"]
+            }
+            if screen == .finalize {
+                model.stage2 = name == "macos-instead" ? try changing(status, ["in1TR": false, "paired": false]) : status
+                model.showManualCommands = name == "finalize-manual"
+            }
             if screen == .unsupported {
                 model.supportIssue = BoardSupportError(reason: name == "developer-board" ? .developerRequired : .unsupported,
                     productNumber: name == "developer-board" ? "j700" : "j999", supportedBoards: ["j773g"])
