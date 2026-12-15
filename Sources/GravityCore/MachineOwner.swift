@@ -233,6 +233,7 @@ public enum MachineOwner {
             "failed to verify password",
             "incorrect username or password",
             "authentication error",
+            "failed to create acm context",
         ]
         if passwordPatterns.contains(where: { loweredTranscript.contains($0) }) {
             return .incorrectPassword

@@ -462,7 +462,7 @@ extension SystemCommands {
         #"(\([yn]/[yn]\)|\[[yn]/[yn]\]|\byes/no\b|\b(?:type|enter) ['\"]?y['\"]? (?:to\b|or ['\"]?n['\"]?\s*\)))"#
 
     private static let usernamePromptPattern =
-        #"^\s*(?:(?:please\s+)?(?:enter|specify|type)\s+(?:a\s+|an\s+|the\s+|your\s+)?(?:(?:local|macos|admin(?:istrator)?|volume\s+owner|machine\s+owner)\s+)*(?:user ?name|user)(?:\s+(?:for|of)\s+[^:\r\n?]{1,60})?|(?:(?:local|macos|admin(?:istrator)?)\s+)?user(?: ?name)?)\s*(?:\([^)]*\))?\s*[:?]\s*$"#
+        #"^\s*(?:(?:please\s+)?(?:enter|specify|type)\s+(?:a\s+|an\s+|the\s+|your\s+)?(?:(?:local|macos|admin(?:istrator)?|authorized|volume\s+owner|machine\s+owner)\s+)*(?:user ?name|user)(?:\s+(?:for|of)\s+[^:\r\n?]{1,60})?|(?:(?:local|macos|admin(?:istrator)?|authorized|volume\s+owner|machine\s+owner)\s+)*user(?: ?name)?)\s*(?:\([^)]*\))?\s*[:?]\s*$"#
 
     private static let passwordPromptPattern =
         #"(?:password|passphrase)(?:\s+for\s+[^:\r\n]{1,60})?\s*:"#
