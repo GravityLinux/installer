@@ -11,17 +11,34 @@ struct ISPSetfile: Sendable {
     let sections: Int
     let sha256: String
     let requiresModuleCalibration: Bool
+    let firmwareNameOverride: String?
 
-    var firmwareName: String { "apple/isp_\(name).dat" }
+    init(board: String, name: String, magic: UInt64, size: Int, sections: Int,
+         sha256: String, requiresModuleCalibration: Bool, firmwareNameOverride: String? = nil) {
+        self.board = board
+        self.name = name
+        self.magic = magic
+        self.size = size
+        self.sections = sections
+        self.sha256 = sha256
+        self.requiresModuleCalibration = requiresModuleCalibration
+        self.firmwareNameOverride = firmwareNameOverride
+    }
+
+    var firmwareName: String { firmwareNameOverride ?? "apple/isp_\(name).dat" }
 
     /// Share a qualified sensor format while retaining board-specific archive
     /// provenance. The board profile explicitly opts into the shared template.
-    func forBoard(_ board: String) -> ISPSetfile {
+    func forBoard(_ board: String, firmwareName: String? = nil) -> ISPSetfile {
         ISPSetfile(board: board, name: name, magic: magic, size: size, sections: sections,
-                   sha256: sha256, requiresModuleCalibration: requiresModuleCalibration)
+                   sha256: sha256, requiresModuleCalibration: requiresModuleCalibration,
+                   firmwareNameOverride: firmwareName ?? firmwareNameOverride)
     }
 
     private func validateStructure(_ data: Data) throws {
+        try require(!firmwareName.isEmpty && !firmwareName.hasPrefix("/") &&
+                    !firmwareName.split(separator: "/").contains(".."),
+                    "Invalid ISP firmware output path")
         try require(size >= 20 && size <= 1_048_576 && sections > 0 && sections <= 1024,
                     "Invalid ISP setfile specification")
         try require(data.count == size && data.uint(0, 4, big: true) == magic,
@@ -85,7 +102,12 @@ struct ISPData {
         self.archiveName = archiveName ?? "isp/\(setfile.board)"
     }
 
-    static let cameraDaemonPaths = ["usr/libexec/appleh16camerad", "usr/sbin/appleh16camerad"]
+    static let cameraDaemonPaths = [
+        "usr/libexec/appleh16camerad",
+        "usr/sbin/appleh16camerad",
+        "usr/libexec/appleh17camerad",
+        "usr/sbin/appleh17camerad"
+    ]
 
     private struct Metadata: Codable {
         let version: Int

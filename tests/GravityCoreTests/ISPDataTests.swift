@@ -80,6 +80,28 @@ private func ispFixture() -> (ISPSetfile, Data) {
     #expect(!entries.contains("appleh16camerad"))
 }
 
+@Test func ispSupportsBoardSpecificFirmwareNameOverride() throws {
+    let (baseSpec, table) = ispFixture()
+    let spec = baseSpec.forBoard("j813", firmwareName: "apple/isp/j813-imx958.dat")
+    #expect(spec.board == "j813" && spec.firmwareName == "apple/isp/j813-imx958.dat")
+    let temp = try TemporaryDirectory()
+    let host = temp.url.appending("macos"), raw = temp.url.appending("raw")
+    try write(table, to: host.appending("usr/libexec/appleh16camerad"))
+    let collector = ISPData(setfile: spec)
+    let initial = temp.url.appending("initial"), first = try FirmwarePackage(initial)
+    let sources = try collector.collect(from: host, raw: raw, into: first)
+    try first.close()
+    #expect(sources.count == 1 && sources[0].name == "isp/j813")
+    let rebuilt = temp.url.appending("rebuilt"), second = try FirmwarePackage(rebuilt)
+    try collector.rebuild(from: raw, into: second)
+    try second.close()
+    for name in ["firmware.tar", "firmware.cpio", "manifest.txt"] {
+        #expect(try Data(contentsOf: initial.appending(name)) == Data(contentsOf: rebuilt.appending(name)))
+    }
+    let extracted = try SystemCommands().run("/usr/bin/tar", ["-xOf", rebuilt.appending("firmware.tar").path, "apple/isp/j813-imx958.dat"], input: nil)
+    #expect(extracted == table)
+}
+
 @Test func ispRebuildRejectsDamagedTemplateOrCalibrationStageMetadata() throws {
     let (spec, table) = ispFixture(); let temp = try TemporaryDirectory()
     let host = temp.url.appending("macos"), raw = temp.url.appending("raw")
