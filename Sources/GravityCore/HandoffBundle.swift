@@ -33,12 +33,14 @@ enum HandoffBundle {
                 try AudioTunings.validate(deviceTree: system.tree)
                 try board.firmware.validateRecovery(FirmwareValidationContext(recovery: $0, hardware: system.hardware,
                     resources: resources, deviceTree: system.tree, fud: fud, kernel: kernel,
+                    hostPrebootRestore: StubInstaller.hostPrebootRestore(for: system),
                     requireHostAndRestoreInputs: true, commands: commands), events: events)
             }, events: events)
         let mount = try MountedRecovery(image: image.url, commands: commands)
         let context = FirmwareCollectionContext(recovery: mount.url, fud: fud, kernel: kernel, raw: raw,
             deviceTree: system.tree, hardware: system.hardware, resources: resources,
-            restore: fud, restoreIdentity: identity, commands: commands)
+            restore: fud, restoreIdentity: identity,
+            hostPrebootRestore: StubInstaller.hostPrebootRestore(for: system), commands: commands)
         let alsTree = ALSCalibration.queryHostTree(commands: commands)
         try FirmwarePipeline.collect(board: board, hardware: system.hardware, context: context, destination: output,
             archive: output.appending("all_firmware.tar.gz"), commands: commands, events: events, alsTree: alsTree)

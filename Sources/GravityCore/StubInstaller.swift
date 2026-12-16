@@ -14,6 +14,19 @@ final class StubInstaller {
     var installerData: [(URL, String)] = [], stubInfo: [String: Any] = [:]
     let restorePath: String
 
+    static func hostPrebootRestore(
+        for system: MacSystem,
+        prebootRoot: URL = URL(fileURLWithPath: "/System/Volumes/Preboot")
+    ) -> URL? {
+        guard !system.bootVGID.isEmpty,
+              !system.bootVGID.contains("/"),
+              system.bootVGID != ".", system.bootVGID != ".." else { return nil }
+        let restore = prebootRoot.appending("\(system.bootVGID)/restore")
+        var isDirectory: ObjCBool = false
+        guard fm.fileExists(atPath: restore.path, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }
+        return restore
+    }
+
     static func extractManifestFirmwareInputs(
         archive: ZIPArchive,
         identity: [String: Any],
@@ -31,16 +44,19 @@ final class StubInstaller {
                 try archive.extract(path, to: kernelDestination)
                 kernel = kernelDestination
             }
-            guard info["IsFUDFirmware"] as? Bool == true,
+            let isFUD = info["IsFUDFirmware"] as? Bool == true && path.hasSuffix(".im4p")
+            let isFTAB = info["IsFTAB"] as? Bool == true && path.hasSuffix(".bin")
+            guard (isFUD || isFTAB),
                   info["IsLoadedByiBoot"] as? Bool != true,
-                  info["IsLoadedByiBootStage1"] as? Bool != true,
-                  path.hasSuffix(".im4p") else { continue }
+                  info["IsLoadedByiBootStage1"] as? Bool != true else { continue }
             try require(!path.hasPrefix("/") && !path.split(separator: "/").contains(".."), "Invalid restore firmware path")
             if copied.insert(path).inserted { try archive.extract(path, to: fudDirectory.appending(path)) }
-            let machine = fudDirectory.appending(firmwareMachine); try mkdir(machine)
-            let link = machine.appending(key + ".im4p")
-            if !fm.fileExists(atPath: link.path) {
-                try fm.createSymbolicLink(atPath: link.path, withDestinationPath: "../" + path)
+            if isFUD {
+                let machine = fudDirectory.appending(firmwareMachine); try mkdir(machine)
+                let link = machine.appending(key + ".im4p")
+                if !fm.fileExists(atPath: link.path) {
+                    try fm.createSymbolicLink(atPath: link.path, withDestinationPath: "../" + path)
+                }
             }
         }
         return kernel
@@ -99,6 +115,7 @@ final class StubInstaller {
                     deviceTree: system.tree,
                     fud: fud,
                     kernel: kernel,
+                    hostPrebootRestore: Self.hostPrebootRestore(for: system),
                     requireHostAndRestoreInputs: true,
                     commands: disk.commands
                 ),
@@ -201,7 +218,8 @@ final class StubInstaller {
         let mount = try MountedRecovery(image: recoverySource, commands: disk.commands)
         let archive = temporary.url.appending("all_firmware.tar.gz")
         let context = FirmwareCollectionContext(recovery: mount.url, fud: fudDirectory, kernel: kernel, raw: raw.url, deviceTree: system.tree, hardware: system.hardware,
-            resources: resources, restore: restore, restoreIdentity: identity, commands: disk.commands)
+            resources: resources, restore: restore, restoreIdentity: identity,
+            hostPrebootRestore: Self.hostPrebootRestore(for: system), commands: disk.commands)
         let alsTree = cachedALSTree ?? ALSCalibration.queryHostTree(commands: disk.commands)
         try FirmwarePipeline.collect(board: board, hardware: system.hardware, context: context, destination: root, archive: archive, commands: disk.commands, events: events, alsTree: alsTree)
         try mount.detach(); installerData.append((archive, "all_firmware.tar.gz")); return root

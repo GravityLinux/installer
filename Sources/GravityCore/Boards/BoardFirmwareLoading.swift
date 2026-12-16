@@ -9,12 +9,15 @@ public struct FirmwareValidationContext {
     public let deviceTree: Any?
     public let fud: URL?
     public let kernel: URL?
+    public let hostPrebootRestore: URL?
     public let requireHostAndRestoreInputs: Bool
     public init(recovery: URL, hardware: HardwareIdentity, resources: URL, deviceTree: Any? = nil,
-                fud: URL? = nil, kernel: URL? = nil, requireHostAndRestoreInputs: Bool = false,
+                fud: URL? = nil, kernel: URL? = nil, hostPrebootRestore: URL? = nil,
+                requireHostAndRestoreInputs: Bool = false,
                 commands: any CommandRunning = SystemCommands()) {
         self.recovery = recovery; self.hardware = hardware; self.resources = resources
         self.deviceTree = deviceTree; self.fud = fud; self.kernel = kernel
+        self.hostPrebootRestore = hostPrebootRestore
         self.requireHostAndRestoreInputs = requireHostAndRestoreInputs; self.commands = commands
     }
 }
@@ -29,11 +32,14 @@ public struct FirmwareCollectionContext {
     public let resources: URL
     public let restore: URL
     public let restoreIdentity: [String: Any]
+    public let hostPrebootRestore: URL?
     public init(recovery: URL, fud: URL, kernel: URL?, raw: URL, deviceTree: Any, hardware: HardwareIdentity,
-                resources: URL, restore: URL, restoreIdentity: [String: Any], commands: any CommandRunning = SystemCommands()) {
+                resources: URL, restore: URL, restoreIdentity: [String: Any],
+                hostPrebootRestore: URL? = nil, commands: any CommandRunning = SystemCommands()) {
         self.recovery = recovery; self.fud = fud; self.kernel = kernel; self.raw = raw; self.deviceTree = deviceTree
         self.hardware = hardware; self.commands = commands
         self.resources = resources; self.restore = restore; self.restoreIdentity = restoreIdentity
+        self.hostPrebootRestore = hostPrebootRestore
     }
 }
 public struct FirmwareRebuildContext {
