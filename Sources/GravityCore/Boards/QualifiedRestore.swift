@@ -15,17 +15,17 @@ enum QualifiedRestore {
             key: "base64:WYNVRNc/IXaQQi1cN2hGFNsELwlDuMHjSRi97lyIQJo="),
         restoreBundleFallback: "restore")
 
-    // TODO(m5-bringup): Qualify against the released macOS 27.3 (26C62)
-    // UniversalMac Restore IPSW before promoting J813 / J873s out of developer
-    // mode. The zero SHA-256 hashes and placeholder AEA key fail closed until
-    // real IPSW metadata and Apple FCS decryption key are pinned.
+    // Qualified against Apple's released macOS 27.3 (26C62) universal restore
+    // IPSW; its BuildManifest includes j813ap (t8142) and j873sap (t6050).
     static let v27_3 = RestoreProfile(
         version: "27.3",
-        url: URL(string: "https://updates.cdn-apple.com/TODO-26C62/UniversalMac_27.3_26C62_Restore.ipsw")!,
-        member: "TODO-26C62-basesystem.dmg.aea",
-        decodedSHA256: String(repeating: "0", count: 64),
+        url: URL(string: "https://updates.cdn-apple.com/2026FallFCS/4686dae0-e307-41d0-91de-505318423d84/UniversalMac_27.3_26C62_Restore.ipsw")!,
+        member: "022-22616-088.dmg.aea",
+        decodedSHA256: "47c39cd60972f448a4f21ba8e2ad3a29d59a7cc8b829eec7d3285739c383a3da",
         encoding: .aea(
-            encryptedSHA256: String(repeating: "0", count: 64),
-            key: "base64:TODO-26C62-FCS-KEY-UNQUALIFIED"),
+            encryptedSHA256: "5f9f49e7d596b279efa3ec3ad3b346e67a57eb12dcea03342a456408a86a6541",
+            // Apple-published release material; original qualification provenance:
+            // https://wkms-public.apple.com/fcs-keys/is1saMvXtMUhmnk7-aDJm_BUOM_VkdWos5xxBewT4BA=
+            key: "base64:UF9Sqni7J8q2V2goSgD/Tz0hkGcRpowXXkXykgdeJNE="),
         restoreBundleFallback: "restore")
 }

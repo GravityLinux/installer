@@ -275,7 +275,8 @@ func m5BoardFirmwareArchiveRoundTripsDeterministically(boardID: String) throws {
     let original = try BoardRegistry.builtIn.profile(id: boardID, developer: true)
     var loader = try #require(original.firmware as? M5Firmware)
     let temp = try TemporaryDirectory()
-    let root = temp.url
+    let root = ProcessInfo.processInfo.environment["GRAVITY_FIRMWARE_COMPAT_FIXTURES"]
+        .map { URL(fileURLWithPath: $0).appending(boardID) } ?? temp.url
     let recovery = root.appending("recovery"), raw = root.appending("raw"), source = root.appending("source")
     let fud = raw.appending("fud_firmware"), preboot = root.appending("preboot")
     try mkdir(recovery); try mkdir(source); try mkdir(fud); try mkdir(preboot)
@@ -283,7 +284,10 @@ func m5BoardFirmwareArchiveRoundTripsDeterministically(boardID: String) throws {
     loader.factory = root.appending("factory")
     loader.prebootRestoreOverride = preboot
 
-    try write(syntheticVendorFTAB(), to: fud.appending("Firmware/t2026macG1/Release/ftab.bin"))
+    let ftabRel = boardID == "j873s"
+        ? "Firmware/t2026macG2/Release/ftab.bin"
+        : "Firmware/t2026macG1/Release/ftab.bin"
+    try write(syntheticVendorFTAB(), to: fud.appending(ftabRel))
     try write(Data("synthetic-signed-manifest".utf8), to: preboot.appending("centauri/centauri.\(original.deviceClass).im4m"))
     try write(try syntheticBWC3(), to: loader.factory.appending("BWC3-00002026-fixture"))
 
@@ -297,10 +301,12 @@ func m5BoardFirmwareArchiveRoundTripsDeterministically(boardID: String) throws {
         try write(seq([ascii("IM4P"), ascii("mtfw"), ascii("synthetic"), der(4, Data(dictionary.xmlString.utf8))]),
                   to: fud.appending(boardID + "/Multitouch.im4p"))
     }
+    var fixtureMetadata: [String: Any] = ["synthetic": true]
     if let pin = loader.camera {
         let (fixturePin, cameraData) = syntheticM5Camera(pin)
         loader.camera = fixturePin
         try write(cameraData, to: loader.host.appending("usr/libexec/appleh16camerad"))
+        fixtureMetadata["camera_sha256"] = cameraData.sha256
     }
 
     let hardware = HardwareIdentity(deviceClass: original.deviceClass, chipID: original.chipID, boardID: original.boardIDs!.first!)
@@ -332,6 +338,7 @@ func m5BoardFirmwareArchiveRoundTripsDeterministically(boardID: String) throws {
     for name in ["firmware.tar", "firmware.cpio", "manifest.txt"] {
         #expect(try Data(contentsOf: expected.appending(name)) == Data(contentsOf: rebuilt.appending(name)))
     }
+    try write(jsonData(fixtureMetadata), to: root.appending("fixture.json"))
     let manifestText = String(decoding: try Data(contentsOf: rebuilt.appending("manifest.txt")), as: UTF8.self)
     #expect(manifestText.contains("FILE apple/centauri/experimental-prepared.ftab SHA256 "))
     #expect(manifestText.contains("apple/tpmtfw-\(boardID).bin") == loader.trackpad)

@@ -10,6 +10,7 @@ struct M5Firmware: BoardFirmwareLoading {
     static let defaultFirmwareName = "apple/centauri/experimental-prepared.ftab"
     static let defaultVendorFTABPaths = [
         "Firmware/t2026macG1/Release/ftab.bin",
+        "Firmware/t2026macG2/Release/ftab.bin",
         "Centauri/ftab.bin",
         "centauri-ftab.bin"
     ]
