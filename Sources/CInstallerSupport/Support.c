@@ -52,6 +52,7 @@ int gravity_set_compressed(const char *path, uint64_t size) {
 #include <sys/wait.h>
 #include <poll.h>
 #include <termios.h>
+#include <time.h>
 int gravity_spawn_pty(const char *executable, char *const argv[], int *master) {
     int fd = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
     if (fd < 0) return -1;
@@ -86,13 +87,12 @@ int gravity_terminate_pty(int pid, int grace_ms) {
     if (r == pid) return WIFEXITED(status) ? WEXITSTATUS(status) : 128;
     if (r < 0 && errno == ECHILD) return -1;
     kill(pid, SIGTERM);
-    int elapsed = 0;
-    while (elapsed < grace_ms) {
+    uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC) + (uint64_t)grace_ms * 1000000;
+    while (clock_gettime_nsec_np(CLOCK_MONOTONIC) < deadline) {
         r = waitpid(pid, &status, WNOHANG);
         if (r == pid) return WIFEXITED(status) ? WEXITSTATUS(status) : 128;
         if (r < 0 && errno == ECHILD) return -1;
         usleep(20000);
-        elapsed += 20;
     }
     kill(pid, SIGKILL);
     while ((r = waitpid(pid, &status, 0)) < 0) {
