@@ -270,13 +270,14 @@ private final class PrivilegedProcess: @unchecked Sendable {
                 }
                 return frame
             }
-            if let deadline, Date() >= deadline {
-                throw InstallerError("macOS authorization timed out. Try your administrator login again.", didBeginMutation: sawMutatingEvent)
-            }
             var waitMs: Int32 = 100
             if let deadline {
-                let remaining = Int32(max(1, min(100, ceil(deadline.timeIntervalSinceNow * 1000))))
-                waitMs = remaining
+                // Not Date() >= deadline: that operator is back-deployed and missing from macOS 27.2.
+                let remaining = deadline.timeIntervalSinceNow
+                if remaining <= 0 {
+                    throw InstallerError("macOS authorization timed out. Try your administrator login again.", didBeginMutation: sawMutatingEvent)
+                }
+                waitMs = Int32(max(1, min(100, ceil(remaining * 1000))))
             }
             var outReady: Int32 = 0
             var errReady: Int32 = 0
