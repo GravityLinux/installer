@@ -146,11 +146,14 @@ public enum BootObject {
             throw InstallerError("Could not read the installed Graviton variables")
         }
         var start = marker.upperBound
-        let logoMagic = Data("m1n1_logo_256128".utf8)
-        if data[start...].starts(with: logoMagic) {
-            let logoSize = (256 * 256 + 128 * 128) * 4
-            try require(data.count - start > logoMagic.count + logoSize, "Truncated Graviton boot logo or missing boot variables")
-            start += logoMagic.count + logoSize
+        // Accept both graviton_logo_256128 and legacy m1n1_logo_256128 for existing installs.
+        for logoMagic in [Data("graviton_logo_256128".utf8), Data("m1n1_logo_256128".utf8)] {
+            if data[start...].starts(with: logoMagic) {
+                let logoSize = (256 * 256 + 128 * 128) * 4
+                try require(data.count - start > logoMagic.count + logoSize, "Truncated Graviton boot logo or missing boot variables")
+                start += logoMagic.count + logoSize
+                break
+            }
         }
         guard let end = data[start...].firstIndex(of: 0), let text = String(data: data.subdata(in: start..<end), encoding: .ascii) else {
             throw InstallerError("Could not read the installed Graviton variables")
