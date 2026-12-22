@@ -250,7 +250,7 @@ archive rebuilds must produce the same firmware outputs. The Linux scripts
 consumer needs its matching `profiles/j713.py`, and CDN images must explicitly
 list `j713` in `supported_boards` (or `j713ap` in `supported_devices`).
 The port also preserves boot-variable extraction when the stage1 binary has
-the appended m1n1 boot logo, so repair and bootloader upgrades retain the EFI
+the appended Graviton (or legacy m1n1) boot logo, so repair and bootloader upgrades retain the EFI
 identifiers.
 
 The j700 collector packages MT7932 firmware, the MT793B B1 upload payload and

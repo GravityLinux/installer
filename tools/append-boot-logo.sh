@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Append the logo payload understood by m1n1 to a generated bootloader binary.
+# Append the logo payload understood by Graviton to a generated bootloader binary.
 set -eu
 
 binary=$1
@@ -23,5 +23,5 @@ for size in 256 128; do
         "rgba:$logo_tmp/gravity_$size.rgba"
 done
 # Only append after both conversions succeed.
-printf 'm1n1_logo_256128' >> "$binary"
+printf 'graviton_logo_256128' >> "$binary"
 cat "$logo_tmp/gravity_256.rgba" "$logo_tmp/gravity_128.rgba" >> "$binary"
