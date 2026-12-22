@@ -68,9 +68,7 @@ final class StubInstaller {
         // Validate host-local firmware inputs before downloading/decrypting the 2 GB IPSW.
         try AudioTunings.validate(deviceTree: system.tree)
         let preflightALSTree = ALSCalibration.queryHostTree(commands: disk.commands)
-        if let preflightALSTree {
-            _ = try ALSCalibration.calibrationData(in: preflightALSTree)
-        }
+        _ = try ALSCalibration.calibrationData(alsTree: preflightALSTree, deviceTree: system.tree)
         self.cachedALSTree = preflightALSTree
 
         events(InstallEvent(.ipsw)); archive = try ZIPArchive(board.restore.url, cacheDirectory: downloadCache)

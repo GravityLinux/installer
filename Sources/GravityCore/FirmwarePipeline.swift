@@ -15,7 +15,7 @@ enum FirmwarePipeline {
             additional.append(audio)
         }
         if !additional.contains(where: { $0.name == ALSCalibration.archiveName }),
-           let als = try ALSCalibration.collect(alsTree: alsTree, raw: context.raw, into: package, factory: alsFactory) {
+           let als = try ALSCalibration.collect(alsTree: alsTree, deviceTree: context.deviceTree, raw: context.raw, into: package, factory: alsFactory) {
             additional.append(als)
         }
         try package.close()
