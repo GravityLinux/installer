@@ -4,23 +4,27 @@
 set -eu
 cd "$(dirname "$0")/.."
 root=$PWD
-output=${1:-"$root/releases/boot/m1n1.bin"}
+output=${1:-"$root/releases/boot/graviton.bin"}
 case "$output" in /*) ;; *) output="$root/$output" ;; esac
 stage1_work=$(mktemp -d)
 trap 'rm -rf "$stage1_work"' EXIT HUP INT TERM
-if [ -n "${M1N1_STAGE1:-}" ]; then
+if [ -n "${GRAVITON_STAGE1:-}" ]; then
     # Supplied qualified binaries already include their branding.
-    cp "$M1N1_STAGE1" "$stage1_work/m1n1.bin"
+    cp "$GRAVITON_STAGE1" "$stage1_work/graviton.bin"
 else
     test -f bootloader/Makefile
     make -C bootloader RELEASE=1 CHAINLOADING=1 NO_DISPLAY=1 -j4
     make -C bootloader RELEASE=1 CHAINLOADING=1 NO_DISPLAY=1 -j4
-    cp bootloader/build/m1n1.bin "$stage1_work/m1n1.bin"
-    sh tools/append-boot-logo.sh "$stage1_work/m1n1.bin" artwork
+    if [ -f bootloader/build/graviton.bin ]; then
+        cp bootloader/build/graviton.bin "$stage1_work/graviton.bin"
+    else
+        cp bootloader/build/m1n1.bin "$stage1_work/graviton.bin"
+    fi
+    sh tools/append-boot-logo.sh "$stage1_work/graviton.bin" artwork
 fi
-test -s "$stage1_work/m1n1.bin"
+test -s "$stage1_work/graviton.bin"
 mkdir -p "$(dirname "$output")"
-cp "$stage1_work/m1n1.bin" "$output"
+cp "$stage1_work/graviton.bin" "$output"
 chmod 644 "$output"
 (cd "$(dirname "$output")" && /usr/bin/shasum -a 256 "$(basename "$output")") > "$output.sha256"
 echo "Prepared $output and $output.sha256 for CDN upload"

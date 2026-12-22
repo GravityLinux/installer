@@ -326,21 +326,21 @@ licenses.
 Publish the qualified stage1 and its matching checksum at:
 
 ```
-https://cdn.gravitylinux.org/boot/m1n1.bin
-https://cdn.gravitylinux.org/boot/m1n1.bin.sha256
+https://cdn.gravitylinux.org/boot/graviton.bin
+https://cdn.gravitylinux.org/boot/graviton.bin.sha256
 ```
 
-The checksum can be a bare SHA-256 or the output of `shasum -a 256 m1n1.bin`.
+The checksum can be a bare SHA-256 or the output of `shasum -a 256 graviton.bin`.
 These are separate CDN assets, outside the installer archive. Prepare them from
 an existing qualified binary with:
 
 ```sh
-M1N1_STAGE1=/absolute/path/to/qualified/m1n1.bin sh tools/build-stage1.sh
+GRAVITON_STAGE1=/absolute/path/to/qualified/graviton.bin sh tools/build-stage1.sh
 ```
 
-Without `M1N1_STAGE1`, that tool builds the bootloader submodule with the existing
+Without `GRAVITON_STAGE1`, that tool builds the bootloader submodule with the existing
 `RELEASE=1 CHAINLOADING=1 NO_DISPLAY=1` configuration and appends the Gravity logo.
-It writes `releases/boot/m1n1.bin` and its checksum for upload. It does not publish
+It writes `releases/boot/graviton.bin` and its checksum for upload. It does not publish
 anything. Keep the binary and checksum consistent when publishing; a mismatch
 stops before any partition changes. Board-specific paths use
 `/boot/<BoardBootAssets.directory>/<boot_object>` and the corresponding `.sha256`.
