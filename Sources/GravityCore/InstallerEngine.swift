@@ -613,7 +613,7 @@ private final class EngineState: @unchecked Sendable {
             for dest in idata { if let url = log.url { try? copy(url, dest.appending("installer.log")) } }
             // Flush all dirty buffers and cleanly unmount newly written partitions
             // (notably the FAT32 EFI partition) so even a forced power-off into 1TR
-            // cannot leave m1n1/boot.bin or FAT metadata unflushed.
+            // cannot leave graviton/boot.bin or FAT metadata unflushed.
             sync()
             for partName in mountedPartitions {
                 fresh.disk.unmountCleanly(partName)

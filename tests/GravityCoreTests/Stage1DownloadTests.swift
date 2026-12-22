@@ -70,9 +70,9 @@ private final class Stage1Protocol: URLProtocol, @unchecked Sendable {
 
 @Test func stage1PublishingPreparesStandaloneVerifiedContent() throws {
     let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    let temp = try TemporaryDirectory(), supplied = temp.url.appending("qualified.bin"), output = temp.url.appending("cdn/boot/m1n1.bin")
+    let temp = try TemporaryDirectory(), supplied = temp.url.appending("qualified.bin"), output = temp.url.appending("cdn/boot/graviton.bin")
     try write(stage1Fixture, to: supplied)
-    _ = try SystemCommands().run("/usr/bin/env", ["M1N1_STAGE1=\(supplied.path)", "/bin/sh", repository.appending("tools/build-stage1.sh").path, output.path], input: nil)
-    #expect(try Stage1Download.load(boot: BoardBootAssets(), name: "m1n1.bin", repository: temp.url.appending("cdn"), events: { _ in }) == stage1Fixture)
+    _ = try SystemCommands().run("/usr/bin/env", ["GRAVITON_STAGE1=\(supplied.path)", "/bin/sh", repository.appending("tools/build-stage1.sh").path, output.path], input: nil)
+    #expect(try Stage1Download.load(boot: BoardBootAssets(), name: "graviton.bin", repository: temp.url.appending("cdn"), events: { _ in }) == stage1Fixture)
     #expect(try Data(contentsOf: supplied) == stage1Fixture)
 }

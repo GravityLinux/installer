@@ -70,7 +70,7 @@ public struct BoardBootAssets: Sendable {
     public let directory: String
     public let stage1: String
     public let registration: BootRegistration
-    public init(directory: String = "", stage1: String = "m1n1.bin", registration: BootRegistration = BootRegistration()) {
+    public init(directory: String = "", stage1: String = "graviton.bin", registration: BootRegistration = BootRegistration()) {
         self.directory = directory; self.stage1 = stage1; self.registration = registration
     }
     func downloadURL(_ name: String, repository: URL) throws -> URL {
