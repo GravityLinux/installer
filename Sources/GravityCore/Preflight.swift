@@ -36,6 +36,29 @@ enum InstallPreflight {
         }
     }
 
+    /// Remove stale inactive boot-object hash directories under Preboot/<vgid>/boot/
+    /// while leaving the active boot directory and all other metadata untouched.
+    /// Frees headroom when upgrading legacy 2.5 GB stubs in place.
+    static func pruneInactiveBootObjects(prebootVolume: URL, vgid: String) {
+        guard !vgid.isEmpty, !vgid.contains("/"), vgid != ".", vgid != ".." else { return }
+        let bootDir = prebootVolume.appending("\(vgid)/boot")
+        guard let activeData = try? Data(contentsOf: bootDir.appending("active")) else { return }
+        let activeHash = String(decoding: activeData, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard activeHash.count >= 32, activeHash.allSatisfy({ $0.isHexDigit }) else { return }
+        guard let entries = try? fm.contentsOfDirectory(at: bootDir, includingPropertiesForKeys: [.isDirectoryKey], options: []) else { return }
+        for entry in entries {
+            let name = entry.lastPathComponent
+            guard name.count >= 32,
+                  name.allSatisfy({ $0.isHexDigit }),
+                  name.lowercased() != activeHash else { continue }
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: entry.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            try? fm.removeItem(at: entry)
+        }
+    }
+
     static func validateISCPrebootFreeSpace(requiredBytes: Int64 = 64 * 1024 * 1024, path: String = "/System/Volumes/iSCPreboot") throws {
         guard fm.fileExists(atPath: path) else { return }
         if let attrs = try? fm.attributesOfFileSystem(forPath: path) {
