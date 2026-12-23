@@ -40,7 +40,7 @@ import GravityCore
                 model.stage2 = status; model.failureTitle = "Couldn’t finish installation"; model.failureOperation = .stage2
                 model.changesMayHaveStarted = true; model.showManualCommands = true
                 model.error = "kmutil authentication or boot registration failed (1): Unable to configure boot object"
-                model.details = ["$ /usr/bin/bputil -nc -v 00000000-0000-0000-0000-000000000000", "$ /usr/bin/kmutil configure-boot -c '/Volumes/Gravity Linux/Finish Installation.app/Contents/Resources/boot.bin' --raw --entry-point 2048 --lowest-virtual-address 0 -v '/Volumes/Gravity Linux'"]
+                model.details = ["$ /usr/bin/bputil -nc -v 00000000-0000-0000-0000-000000000000", "$ /usr/bin/kmutil configure-boot -c '/Volumes/Gravity Linux/Finish Installation.app/Contents/Resources/boot.bin' -v '/Volumes/Gravity Linux'"]
             }
             if screen == .finalize {
                 model.stage2 = name == "macos-instead" ? try changing(status, ["in1TR": false, "paired": false]) : status

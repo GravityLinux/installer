@@ -644,7 +644,7 @@ private final class EngineState: @unchecked Sendable {
             let demoAdmin = AdministratorAccount(username: "demo", realName: "Demo User", uid: "DEMO-UID", volumeOwner: true)
             let demoCommands = [
                 "/usr/bin/bputil -nc -v 00000000-0000-0000-0000-000000000000",
-                "/usr/bin/kmutil configure-boot -c '/Volumes/Gravity Linux/Finish Installation.app/Contents/Resources/boot.bin' --raw --entry-point 2048 --lowest-virtual-address 0 -v '/Volumes/Gravity Linux'",
+                "/usr/bin/kmutil configure-boot -c '/Volumes/Gravity Linux/Finish Installation.app/Contents/Resources/boot.bin' -v '/Volumes/Gravity Linux'",
                 "/sbin/mount -u -w '/Volumes/Gravity Linux'",
                 "/bin/mv -f '/Volumes/Gravity Linux/System/Library/CoreServices/SystemVersion-disabled.plist' '/Volumes/Gravity Linux/System/Library/CoreServices/SystemVersion.plist'",
                 "/bin/mv '/Volumes/Gravity Linux/.IAPhysicalMedia' '/Volumes/Gravity Linux/IAPhysicalMedia-disabled.plist'",
@@ -675,7 +675,7 @@ private final class EngineState: @unchecked Sendable {
             let demoSteps: [(InstallStep, String?)] = [
                 (.check1TR, "/usr/bin/bputil -d -v 00000000-0000-0000-0000-000000000000"),
                 (.securityPolicy, "/usr/bin/bputil -nc -v 00000000-0000-0000-0000-000000000000"),
-                (.registerBoot, "/usr/bin/kmutil configure-boot -c '/Volumes/Gravity Linux/Finish Installation.app/Contents/Resources/boot.bin' --raw --entry-point 2048 --lowest-virtual-address 0 -v '/Volumes/Gravity Linux'"),
+                (.registerBoot, "/usr/bin/kmutil configure-boot -c '/Volumes/Gravity Linux/Finish Installation.app/Contents/Resources/boot.bin' -v '/Volumes/Gravity Linux'"),
                 (.finish, "/sbin/mount -u -w '/Volumes/Gravity Linux'"),
                 (.complete, nil),
             ]

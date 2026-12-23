@@ -340,6 +340,9 @@ enum Stage2Launcher {
             return valid.isEmpty ? "" : MachineOwner.formatList(valid)
         } ?? (record.administrator ?? "")
         let ownerHintLine = ownerHint.isEmpty ? "" : "\n        echo \"Use your Mac owner (Volume Owner) short username: \(ownerHint.replacingOccurrences(of: "\"", with: ""))\""
+        let kmutilFallbackCommand = reg.raw
+            ? "/usr/bin/kmutil configure-boot -c \"$res/boot.bin\" --raw --entry-point \"\(reg.entryPoint)\" --lowest-virtual-address \"\(reg.lowestVirtualAddress)\" -v \"$system_dir\""
+            : "/usr/bin/kmutil configure-boot -c \"$res/boot.bin\" -v \"$system_dir\""
         let fallbackScript = """
         #!/bin/sh
         # SPDX-License-Identifier: GPL-2.0-only
@@ -347,8 +350,6 @@ enum Stage2Launcher {
 
         VGID="\(record.vgid)"
         PREBOOT_UUID="\(record.prebootUUID)"
-        ENTRY_POINT="\(reg.entryPoint)"
-        LOWEST_VADDR="\(reg.lowestVirtualAddress)"
         DEVELOPER_MODE="\(record.developerMode == true ? "1" : "0")"
 
         res="$(cd "$(dirname "$0")" && pwd)"
@@ -407,7 +408,7 @@ enum Stage2Launcher {
         fi
 
         echo
-        while ! /usr/bin/kmutil configure-boot -c "$res/boot.bin" --raw --entry-point "$ENTRY_POINT" --lowest-virtual-address "$LOWEST_VADDR" -v "$system_dir"; do
+        while ! \(kmutilFallbackCommand); do
             echo
             echo "kmutil failed. Check your password and press Enter to try again."
             read _
