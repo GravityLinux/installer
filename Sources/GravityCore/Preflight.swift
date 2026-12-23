@@ -6,12 +6,40 @@ enum InstallPreflight {
     static let backgroundWriteMarginBytes: Int64 = 1 * 1024 * 1024 * 1024
     static let estimatedDownloadCacheBufferBytes: Int64 = 3 * 1024 * 1024 * 1024
 
+    private static func apfsSnapshotMetadata(commands: CommandRunning) -> [String: [String: Any]] {
+        var result: [String: [String: Any]] = [:]
+        for target in ["/System/Volumes/Data", "/"] {
+            guard let data = try? commands.run("/usr/sbin/diskutil", ["apfs", "listSnapshots", target, "-plist"], input: nil),
+                  let info = try? plist(data) else { continue }
+            for entry in array(info["Snapshots"]) {
+                let name = string(entry["SnapshotName"])
+                if !name.isEmpty { result[name] = entry }
+            }
+        }
+        return result
+    }
+
+    private static func isEmptyTimeMachineSnapshot(line: String, name: String, metadata: [String: [String: Any]]) -> Bool {
+        if line.lowercased().contains("(dataless)") { return true }
+        guard let info = metadata[name] else { return false }
+        if info["Dataless"] as? Bool == true { return true }
+        if info["LimitingContainerShrink"] as? Bool == false { return true }
+        return false
+    }
+
     static func timeMachineLocalSnapshots(commands: CommandRunning) throws -> [String] {
         let output = try commands.run("/usr/bin/tmutil", ["listlocalsnapshots", "/"], input: nil)
-        return String(decoding: output, as: UTF8.self)
+        let rawLines = String(decoding: output, as: UTF8.self)
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { $0.hasPrefix("com.apple.TimeMachine.") }
+        let nonDataless = rawLines.filter { !$0.lowercased().contains("(dataless)") }
+        guard !nonDataless.isEmpty else { return [] }
+        let metadata = apfsSnapshotMetadata(commands: commands)
+        return nonDataless.compactMap { line in
+            let name = line.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? line
+            return isEmptyTimeMachineSnapshot(line: line, name: name, metadata: metadata) ? nil : name
+        }
     }
 
     static func validateTimeMachineSnapshots(commands: CommandRunning) throws {
