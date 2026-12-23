@@ -38,7 +38,7 @@ private func fixtureBoard(state: FixtureFirmwareState = FixtureFirmwareState(), 
         minimumMacOS: "1.0", restore: RestoreProfile(version: "1.2.3", url: URL(fileURLWithPath: "/fixture.ipsw"), member: "fixture.dmg",
             decodedSHA256: digest, encoding: .dmg, variant: "Fixture Customer", restoreBundleFallback: "fixture-restore"),
         firmwareMachine: "fixture", firmware: FixtureFirmware(state: state),
-        boot: BoardBootAssets(directory: "fixture/assets", stage1: "fixture.bin", registration: BootRegistration(alignment: 16384, entryPoint: 12288, lowestVirtualAddress: 8192)),
+        boot: BoardBootAssets(directory: "fixture/assets", stage1: "fixture.bin", registration: BootRegistration(raw: true, alignment: 16384, entryPoint: 12288, lowestVirtualAddress: 8192)),
         storage: BoardStoragePolicy(stubBytes: 3_000_000_000, macOSReserveBytes: 48_000_000_000, minimumLinuxBytes: 36_000_000_000),
         presentation: BoardPresentation(status: "Test only", notes: "Synthetic board", powerButtonHelp: "Fixture power instructions"))
 }

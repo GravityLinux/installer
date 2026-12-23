@@ -171,7 +171,7 @@ func stage2Fixture(_ temp: TemporaryDirectory) throws -> URL {
     let bputil = try #require(commands.calls.first { $0.1.first == "-nc" })
     #expect(bputil.1 == ["-nc", "-v", context.record.vgid] && !bputil.1.contains("secret"))
     let kmutil = try #require(commands.calls.first { $0.0.hasSuffix("kmutil") })
-    #expect(kmutil.1 == ["configure-boot", "-c", context.resources.appending("boot.bin").path, "--raw", "--entry-point", "2048", "--lowest-virtual-address", "0", "-v", context.system.path])
+    #expect(kmutil.1 == ["configure-boot", "-c", context.resources.appending("boot.bin").path, "-v", context.system.path])
     #expect(try JSONDecoder().decode(Stage2Record.self, from: Data(contentsOf: context.configURL)).complete)
     #expect(fm.fileExists(atPath: context.system.appending("System/Library/CoreServices/SystemVersion.plist").path))
     #expect(!fm.fileExists(atPath: context.system.appending(".IAPhysicalMedia").path))

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import Foundation
 import Compression
+import CryptoKit
 import CInstallerSupport
 
 final class MountedRecovery {
@@ -135,11 +136,217 @@ enum APFSCompression {
 }
 
 public enum BootObject {
+    private static let machoMagic64: UInt32 = 0xfeed_facf
+    private static let machoPageSize = 0x4000
+    private static let machoPreferredBase: UInt64 = 0xffff_fe00_0700_4000
+    private static let machoRawEntry: UInt64 = 0x800
+    private static let lcSegment64: UInt32 = 0x19
+    private static let lcUUID: UInt32 = 0x1b
+    private static let lcUnixThread: UInt32 = 0x5
+
     public static func build(_ data: Data, variables: [String], alignment: Int = 65536) throws -> Data {
         try require(variables.allSatisfy { $0.canBeConverted(to: .ascii) && !$0.contains("\n") && !$0.contains("\0") }, "Invalid Graviton variables")
-        var result = data + Data((variables.map { $0 + "\n" }.joined()).utf8) + Data(count: 4)
+        let trailer = Data((variables.map { $0 + "\n" }.joined()).utf8) + Data(count: 4)
+        if data.count >= 32, readLE32(data, at: 0) == machoMagic64 {
+            return try rebuildMachO(data, appending: trailer)
+        }
+        var result = data + trailer
         try require(alignment > 0 && alignment <= 16 * 1024 * 1024 && alignment & (alignment - 1) == 0, "Invalid boot object alignment")
         result.pad(to: alignment); return result
+    }
+
+    private static func readLE32(_ data: Data, at offset: Int) -> UInt32 {
+        var value: UInt32 = 0
+        _ = withUnsafeMutableBytes(of: &value) { dst in
+            data.copyBytes(to: dst, from: offset..<(offset + 4))
+        }
+        return UInt32(littleEndian: value)
+    }
+
+    private static func readLE64(_ data: Data, at offset: Int) -> UInt64 {
+        var value: UInt64 = 0
+        _ = withUnsafeMutableBytes(of: &value) { dst in
+            data.copyBytes(to: dst, from: offset..<(offset + 8))
+        }
+        return UInt64(littleEndian: value)
+    }
+
+    private static func readFixedName(_ data: Data, at offset: Int) -> String {
+        let slice = data[offset..<(offset + 16)]
+        let end = slice.firstIndex(of: 0) ?? slice.endIndex
+        return String(decoding: slice[slice.startIndex..<end], as: UTF8.self)
+    }
+
+    private static func fixedName(_ name: String) -> Data {
+        var bytes = Data(name.utf8.prefix(16))
+        if bytes.count < 16 { bytes.append(Data(count: 16 - bytes.count)) }
+        return bytes
+    }
+
+    private static func appendLE32(_ data: inout Data, _ value: UInt32) {
+        var le = value.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+    }
+
+    private static func appendLE64(_ data: inout Data, _ value: UInt64) {
+        var le = value.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+    }
+
+    private static func machoSegment(name: String, vmOffset: UInt64, vmSize: UInt64, fileOffset: UInt64,
+                                     fileSize: UInt64, protection: UInt32,
+                                     sections: [(name: String, vmOffset: UInt64, size: UInt64, fileOffset: UInt32, flags: UInt32)] = []) -> Data {
+        var sectBytes = Data()
+        for sect in sections {
+            sectBytes.append(fixedName(sect.name))
+            sectBytes.append(fixedName(name))
+            appendLE64(&sectBytes, machoPreferredBase + sect.vmOffset)
+            appendLE64(&sectBytes, sect.size)
+            appendLE32(&sectBytes, sect.fileOffset)
+            appendLE32(&sectBytes, 14)
+            appendLE32(&sectBytes, 0)
+            appendLE32(&sectBytes, 0)
+            appendLE32(&sectBytes, sect.flags)
+            appendLE32(&sectBytes, 0)
+            appendLE32(&sectBytes, 0)
+            appendLE32(&sectBytes, 0)
+        }
+        var cmd = Data()
+        appendLE32(&cmd, lcSegment64)
+        appendLE32(&cmd, UInt32(72 + sectBytes.count))
+        cmd.append(fixedName(name))
+        appendLE64(&cmd, machoPreferredBase + vmOffset)
+        appendLE64(&cmd, vmSize)
+        appendLE64(&cmd, fileOffset)
+        appendLE64(&cmd, fileSize)
+        appendLE32(&cmd, protection)
+        appendLE32(&cmd, protection)
+        appendLE32(&cmd, UInt32(sections.count))
+        appendLE32(&cmd, 0)
+        cmd.append(sectBytes)
+        return cmd
+    }
+
+    /// Re-wraps a nosptm Mach-O stage1 image with boot variables placed inside
+    /// `__TEXT_EXEC`/`__text` (before `__exec_pool` and `__PRELINK_INFO`) so
+    /// iBoot loads them into the executable region and updates `LC_UUID` / `_PrelinkKCID`.
+    private static func rebuildMachO(_ data: Data, appending trailer: Data) throws -> Data {
+        let ncmds = Int(readLE32(data, at: 16))
+        let sizeofcmds = Int(readLE32(data, at: 20))
+        try require(sizeofcmds >= 0 && 32 + sizeofcmds <= data.count, "Truncated Graviton Mach-O header")
+
+        var cursor = 32
+        var textExecVMSize: UInt64?
+        var textOffset: Int?
+        var textSize: Int?
+
+        for _ in 0..<ncmds {
+            try require(cursor + 8 <= 32 + sizeofcmds, "Truncated Graviton Mach-O load command")
+            let cmd = readLE32(data, at: cursor)
+            let cmdsize = Int(readLE32(data, at: cursor + 4))
+            try require(cmdsize >= 8 && cursor + cmdsize <= 32 + sizeofcmds, "Invalid Graviton Mach-O load command size")
+            if cmd == lcSegment64 && cmdsize >= 72 {
+                let segname = readFixedName(data, at: cursor + 8)
+                if segname == "__TEXT_EXEC" {
+                    textExecVMSize = readLE64(data, at: cursor + 32)
+                    let nsects = Int(readLE32(data, at: cursor + 64))
+                    try require(72 + nsects * 80 <= cmdsize, "Truncated __TEXT_EXEC section table")
+                    for i in 0..<nsects {
+                        let s = cursor + 72 + i * 80
+                        if readFixedName(data, at: s) == "__text" {
+                            textSize = Int(readLE64(data, at: s + 40))
+                            textOffset = Int(readLE32(data, at: s + 48))
+                            break
+                        }
+                    }
+                }
+            }
+            cursor += cmdsize
+        }
+
+        guard let origVMSize = textExecVMSize, let rawOffset = textOffset, let rawLen = textSize,
+              rawOffset >= machoPageSize, rawLen >= Int(machoRawEntry) + 4, rawOffset + rawLen <= data.count else {
+            throw InstallerError("Invalid Graviton Mach-O __TEXT_EXEC/__text layout")
+        }
+
+        let updatedRaw = data[rawOffset..<(rawOffset + rawLen)] + trailer
+        let page = UInt64(machoPageSize)
+        let rawSize = (UInt64(updatedRaw.count) + page - 1) & ~(page - 1)
+        let textVMSize = (max(rawSize, origVMSize) + page - 1) & ~(page - 1)
+        try require(textVMSize <= UInt64(UInt32.max) - 5 * page, "Graviton Mach-O image exceeds section offset limits")
+
+        let infoOffset = page + rawSize
+        let dataOffset = infoOffset + page
+        let linkOffset = dataOffset + page
+
+        let infoVM = page + textVMSize
+        let dataVM = infoVM + page
+        let linkVM = dataVM + page
+
+        let identity = Data(SHA256.hash(data: updatedRaw).prefix(16))
+        let prelinkDict: [String: Any] = [
+            "_PrelinkInfoDictionary": [Any](),
+            "_PrelinkKCID": identity,
+        ]
+        var info = try PropertyListSerialization.data(fromPropertyList: prelinkDict, format: .xml, options: 0)
+        info.append(0)
+        try require(info.count <= machoPageSize, "Prelink information exceeds its reserved page")
+
+        var textSections: [(name: String, vmOffset: UInt64, size: UInt64, fileOffset: UInt32, flags: UInt32)] = [
+            ("__text", page, UInt64(updatedRaw.count), UInt32(page), 0x8000_0400),
+        ]
+        if textVMSize > rawSize {
+            textSections.append(("__exec_pool", page + rawSize, textVMSize - rawSize, 0, 0x1))
+        }
+
+        var uuidCmd = Data()
+        appendLE32(&uuidCmd, lcUUID)
+        appendLE32(&uuidCmd, 24)
+        uuidCmd.append(identity)
+
+        var threadCmd = Data()
+        appendLE32(&threadCmd, lcUnixThread)
+        appendLE32(&threadCmd, 288)
+        appendLE32(&threadCmd, 6)
+        appendLE32(&threadCmd, 68)
+        for i in 0..<34 {
+            let reg: UInt64 = switch i {
+            case 16: machoPreferredBase + page
+            case 32: machoPreferredBase + page + machoRawEntry
+            default: 0
+            }
+            appendLE64(&threadCmd, reg)
+        }
+
+        let commands: [Data] = [
+            machoSegment(name: "__TEXT", vmOffset: 0, vmSize: page, fileOffset: 0, fileSize: page, protection: 1),
+            machoSegment(name: "__TEXT_EXEC", vmOffset: page, vmSize: textVMSize, fileOffset: page, fileSize: rawSize, protection: 5, sections: textSections),
+            machoSegment(name: "__PRELINK_INFO", vmOffset: infoVM, vmSize: page, fileOffset: infoOffset, fileSize: page, protection: 3,
+                         sections: [("__info", infoVM, UInt64(info.count), UInt32(infoOffset), 0)]),
+            machoSegment(name: "__DATA", vmOffset: dataVM, vmSize: page, fileOffset: dataOffset, fileSize: page, protection: 3),
+            machoSegment(name: "__LINKEDIT", vmOffset: linkVM, vmSize: page, fileOffset: linkOffset, fileSize: page, protection: 1),
+            uuidCmd,
+            threadCmd,
+        ]
+        let commandBytes = commands.reduce(into: Data()) { $0.append($1) }
+        var header = Data()
+        appendLE32(&header, machoMagic64)
+        appendLE32(&header, 0x0100_000c)
+        appendLE32(&header, 0)
+        appendLE32(&header, 2)
+        appendLE32(&header, UInt32(commands.count))
+        appendLE32(&header, UInt32(commandBytes.count))
+        appendLE32(&header, 0)
+        appendLE32(&header, 0)
+        header.append(commandBytes)
+        try require(header.count <= machoPageSize, "Graviton Mach-O header exceeds its reserved page")
+
+        var image = Data(count: Int(linkOffset + page))
+        image.replaceSubrange(0..<header.count, with: header)
+        image.replaceSubrange(machoPageSize..<(machoPageSize + updatedRaw.count), with: updatedRaw)
+        let infoOff = Int(infoOffset)
+        image.replaceSubrange(infoOff..<(infoOff + info.count), with: info)
+        return image
     }
     public static func variables(_ data: Data) throws -> [String] {
         guard let marker = data.range(of: Data("STACKBOT".utf8), options: .backwards) else {

@@ -55,14 +55,18 @@ public struct BoardStoragePolicy: Sendable {
 }
 
 public struct BootRegistration: Codable, Equatable, Sendable {
+    public let raw: Bool
     public let alignment: Int
     public let entryPoint: UInt64
     public let lowestVirtualAddress: UInt64
-    public init(alignment: Int = 65536, entryPoint: UInt64 = 2048, lowestVirtualAddress: UInt64 = 0) {
-        self.alignment = alignment; self.entryPoint = entryPoint; self.lowestVirtualAddress = lowestVirtualAddress
+    public init(raw: Bool = false, alignment: Int = 65536, entryPoint: UInt64 = 2048, lowestVirtualAddress: UInt64 = 0) {
+        self.raw = raw; self.alignment = alignment; self.entryPoint = entryPoint; self.lowestVirtualAddress = lowestVirtualAddress
     }
     func arguments(bootObject: URL, system: URL) -> [String] {
-        ["configure-boot", "-c", bootObject.path, "--raw", "--entry-point", String(entryPoint), "--lowest-virtual-address", String(lowestVirtualAddress), "-v", system.path]
+        if raw {
+            return ["configure-boot", "-c", bootObject.path, "--raw", "--entry-point", String(entryPoint), "--lowest-virtual-address", String(lowestVirtualAddress), "-v", system.path]
+        }
+        return ["configure-boot", "-c", bootObject.path, "-v", system.path]
     }
 }
 
@@ -70,7 +74,7 @@ public struct BoardBootAssets: Sendable {
     public let directory: String
     public let stage1: String
     public let registration: BootRegistration
-    public init(directory: String = "", stage1: String = "graviton.bin", registration: BootRegistration = BootRegistration()) {
+    public init(directory: String = "", stage1: String = "graviton.macho", registration: BootRegistration = BootRegistration()) {
         self.directory = directory; self.stage1 = stage1; self.registration = registration
     }
     func downloadURL(_ name: String, repository: URL) throws -> URL {
