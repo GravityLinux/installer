@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include <stdint.h>
 void *gravity_inflate_create(void);
+void *gravity_gunzip_create(void);
 int gravity_inflate(void *state, const uint8_t *input, size_t *input_size, uint8_t *output, size_t *output_size);
 void gravity_inflate_destroy(void *state);
 uint32_t gravity_crc32(uint32_t crc, const uint8_t *data, size_t size);
