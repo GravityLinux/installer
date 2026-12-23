@@ -207,6 +207,7 @@ struct Stage2Context {
         note?("stage2-auth-preflight", [("source", source), ("records", "\(accounts.count)"), ("owners", "\(validOwners)")])
         try MachineOwner.validateCredentials(credentials, accounts: accounts, stage2: true)
         try InstallPreflight.validateISCPrebootFreeSpace()
+        InstallPreflight.pruneInactiveBootObjects(prebootVolume: URL(fileURLWithPath: "/System/Volumes/Preboot"), vgid: record.vgid)
         beginStep(.securityPolicy)
         let bputilStart = Date()
         try observed.authenticated("/usr/bin/bputil", ["-nc", "-v", record.vgid], credentials: credentials)

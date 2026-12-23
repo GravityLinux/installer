@@ -760,6 +760,17 @@ private final class EngineState: @unchecked Sendable {
         throw InstallerError("\(problem) (\(differences.fieldSummary)). \(next)")
     }
 
+    private func expandableStubSize(for os: InstalledOS, in scan: Scan) -> Int64? {
+        let targetSize = scan.board.storage.stubBytes
+        guard os.partition.size < targetSize else { return nil }
+        guard let idx = scan.partitions.firstIndex(where: { !$0.free && $0.uuid == os.partition.uuid }),
+              scan.partitions.indices.contains(idx + 1),
+              scan.partitions[idx + 1].free else { return nil }
+        let available = alignDown(os.partition.size + scan.partitions[idx + 1].size)
+        let expanded = min(targetSize, available)
+        return expanded > os.partition.size ? expanded : nil
+    }
+
     func planMaintenance(installationID: String, operation: MaintenanceOperation) throws -> MaintenancePlan {
         try require(!configuration.demo, "Maintenance is unavailable in demo mode")
         let scan = try scan(readOnly: true)
@@ -789,7 +800,13 @@ private final class EngineState: @unchecked Sendable {
         case .uninstall:
             changes = ["Permanently delete \(os.label), including its Linux files and settings", "Restore macOS as the default startup volume", "Return adjacent free space to \(scan.current.label)"]
         case .upgrade:
-            changes = ["Refresh machine-owner authentication for \(os.label)", "Replace Graviton stage 1, preserving its boot variables", "Select \(os.label) for startup and finish in paired recovery"]
+            var upgradeChanges = ["Refresh machine-owner authentication for \(os.label)"]
+            if let expanded = expandableStubSize(for: os, in: scan) {
+                upgradeChanges.append("Expand startup container from \(sizeText(os.partition.size)) to \(sizeText(expanded))")
+            }
+            upgradeChanges.append("Replace Graviton stage 1, preserving its boot variables")
+            upgradeChanges.append("Select \(os.label) for startup and finish in paired recovery")
+            changes = upgradeChanges
         case .repair:
             changes = ["Refresh machine-owner authentication for \(os.label)", "Keep the existing boot object and Linux files", "Select \(os.label) for startup and finish in paired recovery"]
         }
@@ -983,9 +1000,19 @@ private final class EngineState: @unchecked Sendable {
             _ = app
         }
 
+        let expandedStubSize = plan.operation == .upgrade ? expandableStubSize(for: os, in: scan) : nil
         maintenancePlans.removeValue(forKey: planID)
         do {
             events(InstallEvent(.repair))
+            if let expandedStubSize {
+                try scan.disk.resizeContainer(os.partition.name, to: expandedStubSize)
+                try scan.disk.refresh()
+                if let resized = try scan.disk.partitions(scan.name).first(where: { !$0.free && $0.uuid == os.partition.uuid }),
+                   let partIndex = record.partitions.firstIndex(where: { $0.uuid == os.partition.uuid }) {
+                    record.partitions[partIndex] = SavedPartition(resized)
+                }
+            }
+            InstallPreflight.pruneInactiveBootObjects(prebootVolume: prebootVolume, vgid: os.vgid)
             _ = try commands.run("/sbin/mount", ["-u", "-w", systemVolume.path], input: nil)
             let stage2App = systemVolume.appending("Finish Installation.app")
             if let app = configuration.appBundle {
