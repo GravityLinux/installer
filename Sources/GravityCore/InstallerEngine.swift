@@ -420,7 +420,7 @@ private final class EngineState: @unchecked Sendable {
             )
         }
 
-        let stage1 = try Stage1Download.load(boot: first.board.boot, name: template.boot_object, repository: configuration.repositoryURL, events: events)
+        let stage1 = try Stage1Download.load(boot: first.board.boot, name: first.board.boot.resolvedStage1(template.boot_object), repository: configuration.repositoryURL, events: events)
         events(InstallEvent(.package))
         let packageURL = try template.package.map { try resolvePackage($0) }
         let archive = try packageURL.map { try ZIPArchive($0, verifyCRC: !configuration.bypassImageChecks, cacheDirectory: configuration.downloadCache) }

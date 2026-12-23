@@ -71,11 +71,17 @@ public struct BootRegistration: Codable, Equatable, Sendable {
 }
 
 public struct BoardBootAssets: Sendable {
+    public static func defaultStage1(physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> String {
+        physicalMemory > 8 * 1024 * 1024 * 1024 ? "graviton-128.macho" : "graviton-96.macho"
+    }
     public let directory: String
     public let stage1: String
     public let registration: BootRegistration
-    public init(directory: String = "", stage1: String = "graviton.macho", registration: BootRegistration = BootRegistration()) {
+    public init(directory: String = "", stage1: String = BoardBootAssets.defaultStage1(), registration: BootRegistration = BootRegistration()) {
         self.directory = directory; self.stage1 = stage1; self.registration = registration
+    }
+    public func resolvedStage1(_ requested: String) -> String {
+        requested == "graviton.macho" ? stage1 : requested
     }
     func downloadURL(_ name: String, repository: URL) throws -> URL {
         try ReleaseCatalog.validateSource(repository)

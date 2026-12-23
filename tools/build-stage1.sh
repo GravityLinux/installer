@@ -4,13 +4,13 @@
 set -eu
 cd "$(dirname "$0")/.."
 root=$PWD
-output=${1:-"$root/releases/boot/graviton.macho"}
-case "$output" in /*) ;; *) output="$root/$output" ;; esac
+out_dir=${1:-"$root/releases/boot"}
+case "$out_dir" in /*) ;; *) out_dir="$root/$out_dir" ;; esac
 stage1_work=$(mktemp -d)
 trap 'rm -rf "$stage1_work"' EXIT HUP INT TERM
 if [ -n "${GRAVITON_STAGE1:-}" ]; then
-    # Supplied qualified binaries already include their branding.
-    cp "$GRAVITON_STAGE1" "$stage1_work/graviton.macho"
+    # Supplied qualified raw binary already includes its branding.
+    cp "$GRAVITON_STAGE1" "$stage1_work/graviton.bin"
 else
     test -f bootloader/Makefile
     make -C bootloader RELEASE=1 CHAINLOADING=1 NO_DISPLAY=1 -j4
@@ -21,11 +21,16 @@ else
         cp bootloader/build/m1n1.bin "$stage1_work/graviton.bin"
     fi
     sh tools/append-boot-logo.sh "$stage1_work/graviton.bin" artwork
-    python3 bootloader/tools/macho.py "$stage1_work/graviton.bin" "$stage1_work/graviton.macho"
 fi
-test -s "$stage1_work/graviton.macho"
-mkdir -p "$(dirname "$output")"
-cp "$stage1_work/graviton.macho" "$output"
-chmod 644 "$output"
-(cd "$(dirname "$output")" && /usr/bin/shasum -a 256 "$(basename "$output")") > "$output.sha256"
-echo "Prepared $output and $output.sha256 for CDN upload"
+test -s "$stage1_work/graviton.bin"
+mkdir -p "$out_dir"
+for size in 96 128; do
+    name="graviton-${size}.macho"
+    python3 bootloader/tools/macho.py --exec-size "${size}M" "$stage1_work/graviton.bin" "$out_dir/$name"
+    chmod 644 "$out_dir/$name"
+    gzip -n -9 -c "$out_dir/$name" > "$out_dir/$name.gz"
+    chmod 644 "$out_dir/$name.gz"
+    (cd "$out_dir" && /usr/bin/shasum -a 256 "$name" > "$name.sha256")
+    (cd "$out_dir" && /usr/bin/shasum -a 256 "$name.gz" > "$name.gz.sha256")
+    echo "Prepared $out_dir/$name.gz and $out_dir/$name.gz.sha256 for CDN upload"
+done
