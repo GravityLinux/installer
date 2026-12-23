@@ -272,16 +272,14 @@ public enum BootObject {
         let updatedRaw = data[rawOffset..<(rawOffset + rawLen)] + trailer
         let page = UInt64(machoPageSize)
         let rawSize = (UInt64(updatedRaw.count) + page - 1) & ~(page - 1)
-        let textVMSize = (max(rawSize, origVMSize) + page - 1) & ~(page - 1)
-        try require(textVMSize <= UInt64(UInt32.max) - 5 * page, "Graviton Mach-O image exceeds section offset limits")
+        let textExecSize = (max(rawSize, origVMSize) + page - 1) & ~(page - 1)
+        try require(textExecSize <= UInt64(UInt32.max) - 5 * page, "Graviton Mach-O image exceeds section offset limits")
 
-        let infoOffset = page + rawSize
+        // iBoot locks CTXR-D over __TEXT_EXEC's file-backed bytes (ignoring S_ZEROFILL),
+        // so __exec_pool must be file-backed zeros inside __TEXT_EXEC.
+        let infoOffset = page + textExecSize
         let dataOffset = infoOffset + page
         let linkOffset = dataOffset + page
-
-        let infoVM = page + textVMSize
-        let dataVM = infoVM + page
-        let linkVM = dataVM + page
 
         let identity = Data(SHA256.hash(data: updatedRaw).prefix(16))
         let prelinkDict: [String: Any] = [
@@ -295,8 +293,8 @@ public enum BootObject {
         var textSections: [(name: String, vmOffset: UInt64, size: UInt64, fileOffset: UInt32, flags: UInt32)] = [
             ("__text", page, UInt64(updatedRaw.count), UInt32(page), 0x8000_0400),
         ]
-        if textVMSize > rawSize {
-            textSections.append(("__exec_pool", page + rawSize, textVMSize - rawSize, 0, 0x1))
+        if textExecSize > rawSize {
+            textSections.append(("__exec_pool", page + rawSize, textExecSize - rawSize, UInt32(page + rawSize), 0x8000_0400))
         }
 
         var uuidCmd = Data()
@@ -320,11 +318,11 @@ public enum BootObject {
 
         let commands: [Data] = [
             machoSegment(name: "__TEXT", vmOffset: 0, vmSize: page, fileOffset: 0, fileSize: page, protection: 1),
-            machoSegment(name: "__TEXT_EXEC", vmOffset: page, vmSize: textVMSize, fileOffset: page, fileSize: rawSize, protection: 5, sections: textSections),
-            machoSegment(name: "__PRELINK_INFO", vmOffset: infoVM, vmSize: page, fileOffset: infoOffset, fileSize: page, protection: 3,
-                         sections: [("__info", infoVM, UInt64(info.count), UInt32(infoOffset), 0)]),
-            machoSegment(name: "__DATA", vmOffset: dataVM, vmSize: page, fileOffset: dataOffset, fileSize: page, protection: 3),
-            machoSegment(name: "__LINKEDIT", vmOffset: linkVM, vmSize: page, fileOffset: linkOffset, fileSize: page, protection: 1),
+            machoSegment(name: "__TEXT_EXEC", vmOffset: page, vmSize: textExecSize, fileOffset: page, fileSize: textExecSize, protection: 5, sections: textSections),
+            machoSegment(name: "__PRELINK_INFO", vmOffset: infoOffset, vmSize: page, fileOffset: infoOffset, fileSize: page, protection: 3,
+                         sections: [("__info", infoOffset, UInt64(info.count), UInt32(infoOffset), 0)]),
+            machoSegment(name: "__DATA", vmOffset: dataOffset, vmSize: page, fileOffset: dataOffset, fileSize: page, protection: 3),
+            machoSegment(name: "__LINKEDIT", vmOffset: linkOffset, vmSize: page, fileOffset: linkOffset, fileSize: page, protection: 1),
             uuidCmd,
             threadCmd,
         ]

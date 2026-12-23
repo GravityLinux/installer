@@ -527,7 +527,7 @@ public struct SoftwareTemplate: Codable, Sendable {
     let partitions: [PartitionTemplate]
     let mode: InstallationMode
     let supported_boards: [String]?, supported_devices: [String]?, supported_fw: [String]?
-    public init(name: String, mode: InstallationMode, bootObject: String = "graviton.macho", package: URL? = nil,
+    public init(name: String, mode: InstallationMode, bootObject: String = BoardBootAssets.defaultStage1(), package: URL? = nil,
                 partitions: [PartitionTemplate] = [], defaultOSName: String = "Gravity Linux", icon: String? = nil,
                 nextObject: String? = nil, developer: Bool = false, experimental: Bool = false, extras: [URL] = []) {
         self.name = name; self.mode = mode; boot_object = bootObject; self.package = package?.absoluteString
@@ -544,7 +544,7 @@ public struct SoftwareTemplate: Codable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         name = try values.decode(String.self, forKey: .name)
         default_os_name = try values.decodeIfPresent(String.self, forKey: .default_os_name) ?? "Gravity Linux"
-        boot_object = try values.decodeIfPresent(String.self, forKey: .boot_object) ?? "graviton.macho"
+        boot_object = try values.decodeIfPresent(String.self, forKey: .boot_object) ?? BoardBootAssets.defaultStage1()
         package = try values.decodeIfPresent(String.self, forKey: .package)
         icon = try values.decodeIfPresent(String.self, forKey: .icon)
         next_object = try values.decodeIfPresent(String.self, forKey: .next_object)
