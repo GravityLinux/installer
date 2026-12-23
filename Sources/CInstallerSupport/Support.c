@@ -15,6 +15,12 @@ void *gravity_inflate_create(void) {
     if (inflateInit2(s, -MAX_WBITS) != Z_OK) { free(s); return NULL; }
     return s;
 }
+void *gravity_gunzip_create(void) {
+    z_stream *s = calloc(1, sizeof(z_stream));
+    if (!s) return NULL;
+    if (inflateInit2(s, 16 + MAX_WBITS) != Z_OK) { free(s); return NULL; }
+    return s;
+}
 int gravity_inflate(void *state, const uint8_t *input, size_t *input_size, uint8_t *output, size_t *output_size) {
     z_stream *s = state;
     s->next_in = (*input_size > 0) ? (Bytef *)input : Z_NULL; s->avail_in = (uInt)*input_size;
