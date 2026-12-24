@@ -37,7 +37,7 @@ private func m4TestProfile(_ original: BoardProfile, firmware: any BoardFirmware
 
 @Test func m4FamilyMatchesExactProductsAndLeavesBothIMacsUnsupported() throws {
     let registry = BoardRegistry.builtIn
-    let standardBoards: Set<String> = ["j616c", "j700", "j713", "j715", "j773g", "j773s"]
+    let standardBoards: Set<String> = ["j604", "j614c", "j614s", "j616c", "j616s", "j700", "j713", "j715", "j773g", "j773s"]
     let m5DeveloperBoards = ["j813", "j873s"]
     #expect(Set(registry.profiles.map(\.id)) == Set(m4Identities.map(\.board) + ["j700"] + m5DeveloperBoards))
     #expect(Set(registry.availableProfiles().map(\.id)) == standardBoards)

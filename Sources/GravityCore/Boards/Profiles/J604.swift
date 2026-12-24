@@ -9,9 +9,8 @@ enum J604 {
         firmwareMachine: "j604",
         firmware: M4Firmware(board: "j604", radio: BroadcomRadioFirmware(module: "guam"), trackpad: true,
             camera: J616cISPData.setfile.forBoard("j604")),
-        presentation: BoardPresentation(marketingName: "14-inch MacBook Pro with M4", symbol: "laptopcomputer", status: "Untested",
-            notes: "Untested on hardware.",
+        presentation: BoardPresentation(marketingName: "14-inch MacBook Pro with M4", symbol: "laptopcomputer", status: "Alpha",
+            notes: "",
             powerButtonHelp: "Hold the power button at the top-right of the keyboard until startup options appear.",
-            postInstallNote: "Installation and hardware behavior have not been tested on this board."),
-        availability: .developer)
+            postInstallNote: "This is an alpha release and has not been extensively tested yet. Expect rough edges and report any issues you run into."))
 }
