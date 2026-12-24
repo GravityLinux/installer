@@ -244,14 +244,14 @@ public enum MaintenanceOperation: String, Codable, CaseIterable, Sendable {
     public var title: String {
         switch self {
         case .repair: return "Repair"
-        case .upgrade: return "Upgrade firmware"
+        case .upgrade: return "Repair or upgrade firmware"
         case .uninstall: return "Uninstall"
         }
     }
     public var subtitle: String {
         switch self {
-        case .repair: return "Fix startup problems. Your files and settings in Gravity Linux are kept."
-        case .upgrade: return "Update the Gravity Linux startup firmware to match your version of macOS."
+        case .repair: return "Refresh startup firmware and fix boot problems. Your files and settings in Gravity Linux are kept."
+        case .upgrade: return "Update startup firmware and fix boot problems. Your files and settings in Gravity Linux are kept."
         case .uninstall: return "Remove Gravity Linux and give its space back to macOS."
         }
     }

@@ -508,7 +508,6 @@ private typealias T = InstallerTheme
             if (model.inspection?.existing.count ?? 0) > 1 { Picker("Installation", selection: $model.selectedExisting) { ForEach(model.inspection?.existing ?? []) { Text($0.name).tag($0.id) } } }
             VStack(spacing: 0) {
                 T.hairline.frame(height: 1)
-                existingAction(.repair).disabled(model.busy || model.selectedInstallation?.canRepair != true)
                 existingAction(.upgrade).disabled(model.busy || model.selectedInstallation?.canUpgrade != true)
                 existingAction(.uninstall).disabled(model.busy || model.selectedInstallation?.canUninstall != true)
             }

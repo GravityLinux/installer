@@ -799,16 +799,14 @@ private final class EngineState: @unchecked Sendable {
         switch operation {
         case .uninstall:
             changes = ["Permanently delete \(os.label), including its Linux files and settings", "Restore macOS as the default startup volume", "Return adjacent free space to \(scan.current.label)"]
-        case .upgrade:
+        case .upgrade, .repair:
             var upgradeChanges = ["Refresh machine-owner authentication for \(os.label)"]
             if let expanded = expandableStubSize(for: os, in: scan) {
                 upgradeChanges.append("Expand startup container from \(sizeText(os.partition.size)) to \(sizeText(expanded))")
             }
-            upgradeChanges.append("Replace Graviton stage 1, preserving its boot variables")
+            upgradeChanges.append("Replace Graviton stage 1 from the release server, preserving its boot variables")
             upgradeChanges.append("Select \(os.label) for startup and finish in paired recovery")
             changes = upgradeChanges
-        case .repair:
-            changes = ["Refresh machine-owner authentication for \(os.label)", "Keep the existing boot object and Linux files", "Select \(os.label) for startup and finish in paired recovery"]
         }
         let plan = MaintenancePlan(id: UUID().uuidString, installationID: installationID, operation: operation, changes: changes, fingerprint: scan.fingerprint)
         maintenancePlans.removeAll(); maintenancePlans[plan.id] = plan; return plan
@@ -980,12 +978,9 @@ private final class EngineState: @unchecked Sendable {
         }
         let boot = resources.appending("boot.bin")
         let existingBoot = try Data(contentsOf: boot)
-        let upgradedBoot: Data?
-        if plan.operation == .upgrade {
-            let vars = try BootObject.variables(existingBoot)
-            let stage1 = try Stage1Download.load(boot: scan.board.boot, name: scan.board.boot.stage1, repository: configuration.repositoryURL, events: events)
-            upgradedBoot = try BootObject.build(stage1, variables: vars, alignment: scan.board.boot.registration.alignment)
-        } else { upgradedBoot = nil }
+        let vars = try BootObject.variables(existingBoot)
+        let stage1 = try Stage1Download.load(boot: scan.board.boot, name: scan.board.boot.stage1, repository: configuration.repositoryURL, events: events)
+        let upgradedBoot = try BootObject.build(stage1, variables: vars, alignment: scan.board.boot.registration.alignment)
         let recordURL = resources.appending("stage2.json")
         var record: Stage2Record
         if let saved = try? JSONDecoder().decode(Stage2Record.self, from: Data(contentsOf: recordURL)) {
@@ -1000,7 +995,7 @@ private final class EngineState: @unchecked Sendable {
             _ = app
         }
 
-        let expandedStubSize = plan.operation == .upgrade ? expandableStubSize(for: os, in: scan) : nil
+        let expandedStubSize = expandableStubSize(for: os, in: scan)
         maintenancePlans.removeValue(forKey: planID)
         do {
             events(InstallEvent(.repair))
@@ -1026,7 +1021,7 @@ private final class EngineState: @unchecked Sendable {
             let dest = prebootVolume.appending("\(os.vgid)/var/db/AdminUserRecoveryInfo.plist")
             if fm.fileExists(atPath: dest.path) { _ = try commands.run("/usr/bin/chflags", ["noschg", dest.path], input: nil) }
             try copy(source, dest); _ = try commands.run("/usr/bin/chflags", ["schg", dest.path], input: nil)
-            if let upgradedBoot { try write(upgradedBoot, to: boot) }
+            try write(upgradedBoot, to: boot)
             record.complete = false
             record.developerMode = configuration.developer; record.boardProfileID = scan.board.id; record.hardware = scan.system.hardware
             record.administrator = credentials.username; record.administrators = scan.current.administratorAccounts
