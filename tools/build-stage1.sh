@@ -23,10 +23,20 @@ else
     sh tools/append-boot-logo.sh "$stage1_work/graviton.bin" artwork
 fi
 test -s "$stage1_work/graviton.bin"
+macho_tool=${GRAVITON_MACHO_TOOL:-}
+if [ -z "$macho_tool" ]; then
+    for candidate in "$root/bootloader/tools/macho.py" "$root/../bootloader/tools/macho.py"; do
+        if [ -f "$candidate" ]; then
+            macho_tool=$candidate
+            break
+        fi
+    done
+fi
+test -n "$macho_tool" && test -f "$macho_tool"
 mkdir -p "$out_dir"
 for size in 96 128; do
     name="graviton-${size}.macho"
-    python3 bootloader/tools/macho.py --exec-size "${size}M" "$stage1_work/graviton.bin" "$out_dir/$name"
+    python3 "$macho_tool" --exec-size "${size}M" "$stage1_work/graviton.bin" "$out_dir/$name"
     chmod 644 "$out_dir/$name"
     gzip -n -9 -c "$out_dir/$name" > "$out_dir/$name.gz"
     chmod 644 "$out_dir/$name.gz"

@@ -10,7 +10,7 @@ private final class Stage1Protocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let url = request.url!, checksum = url.pathExtension == "sha256"
-        let status = url.path.contains("missing") ? 404 : 200
+        let status = (url.path.contains("missing") || url.path.contains(".gz")) ? 404 : 200
         let bytes: Data
         if checksum { bytes = Data(((url.path.contains("corrupt") ? String(repeating: "0", count: 64) : stage1Fixture.sha256) + "\n").utf8) }
         else { bytes = stage1Fixture }
@@ -70,9 +70,14 @@ private final class Stage1Protocol: URLProtocol, @unchecked Sendable {
 
 @Test func stage1PublishingPreparesStandaloneVerifiedContent() throws {
     let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    let temp = try TemporaryDirectory(), supplied = temp.url.appending("qualified.bin"), output = temp.url.appending("cdn/boot/graviton.bin")
-    try write(stage1Fixture, to: supplied)
-    _ = try SystemCommands().run("/usr/bin/env", ["GRAVITON_STAGE1=\(supplied.path)", "/bin/sh", repository.appending("tools/build-stage1.sh").path, output.path], input: nil)
-    #expect(try Stage1Download.load(boot: BoardBootAssets(), name: "graviton.bin", repository: temp.url.appending("cdn"), events: { _ in }) == stage1Fixture)
-    #expect(try Data(contentsOf: supplied) == stage1Fixture)
+    let temp = try TemporaryDirectory(), supplied = temp.url.appending("qualified.bin"), outputDir = temp.url.appending("cdn/boot")
+    var rawFixture = Data(repeating: 0, count: 0x1000)
+    rawFixture.replaceSubrange(0..<stage1Fixture.count, with: stage1Fixture)
+    try write(rawFixture, to: supplied)
+    _ = try SystemCommands().run("/usr/bin/env", ["GRAVITON_STAGE1=\(supplied.path)", "/bin/sh", repository.appending("tools/build-stage1.sh").path, outputDir.path], input: nil)
+    for name in ["graviton-96.macho", "graviton-128.macho"] {
+        let loaded = try Stage1Download.load(boot: BoardBootAssets(), name: name, repository: temp.url.appending("cdn"), events: { _ in })
+        #expect(loaded.prefix(4) == Data([0xcf, 0xfa, 0xed, 0xfe]))
+    }
+    #expect(try Data(contentsOf: supplied) == rawFixture)
 }
