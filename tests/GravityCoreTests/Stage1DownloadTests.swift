@@ -75,9 +75,9 @@ private final class Stage1Protocol: URLProtocol, @unchecked Sendable {
     rawFixture.replaceSubrange(0..<stage1Fixture.count, with: stage1Fixture)
     try write(rawFixture, to: supplied)
     _ = try SystemCommands().run("/usr/bin/env", ["GRAVITON_STAGE1=\(supplied.path)", "/bin/sh", repository.appending("tools/build-stage1.sh").path, outputDir.path], input: nil)
-    for name in ["graviton-96.macho", "graviton-128.macho"] {
-        let loaded = try Stage1Download.load(boot: BoardBootAssets(), name: name, repository: temp.url.appending("cdn"), events: { _ in })
-        #expect(loaded.prefix(4) == Data([0xcf, 0xfa, 0xed, 0xfe]))
-    }
+    let loaded = try Stage1Download.load(boot: BoardBootAssets(), name: "graviton.macho", repository: temp.url.appending("cdn"), events: { _ in })
+    #expect(loaded.prefix(4) == Data([0xcf, 0xfa, 0xed, 0xfe]))
+    #expect(loaded.count >= 128 * 1024 * 1024)
+    #expect(!FileManager.default.fileExists(atPath: outputDir.appending("graviton-96.macho").path))
     #expect(try Data(contentsOf: supplied) == rawFixture)
 }
