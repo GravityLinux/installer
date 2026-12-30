@@ -295,3 +295,75 @@ private final class Stage2MOKGuardCommands: CommandRunning, @unchecked Sendable 
         #expect(!error.message.contains("TopSecretPassword!"))
     }
 }
+
+@Test func macSystemConsoleUserParserHandlesMultiSessionScutilOutput() {
+    let multiSession = """
+    <dictionary> {
+      GID : 20
+      Name : alice
+      SessionInfo : <array> {
+        0 : <dictionary> {
+          kCGSSessionOnConsoleKey : FALSE
+          kCGSSessionUserIDKey : 502
+          kCGSSessionUserNameKey : service_user
+        }
+        1 : <dictionary> {
+          kCGSSessionOnConsoleKey : TRUE
+          kCGSSessionUserIDKey : 501
+          kCGSSessionUserNameKey : alice
+        }
+      }
+      UID : 501
+    }
+    """
+    #expect(MacSystem.consoleUser(from: multiSession) == "alice")
+
+    // Without top-level Name, select the session where kCGSSessionOnConsoleKey is TRUE.
+    let withoutTopLevelName = """
+    <dictionary> {
+      SessionInfo : <array> {
+        0 : <dictionary> {
+          kCGSSessionOnConsoleKey : FALSE
+          kCGSSessionUserNameKey : service_user
+        }
+        1 : <dictionary> {
+          kCGSSessionOnConsoleKey : TRUE
+          kCGSSessionUserNameKey : alice
+        }
+      }
+    }
+    """
+    #expect(MacSystem.consoleUser(from: withoutTopLevelName) == "alice")
+
+    // At loginwindow with a background session still running, return empty string.
+    let atLoginWindow = """
+    <dictionary> {
+      Name : loginwindow
+      SessionInfo : <array> {
+        0 : <dictionary> {
+          kCGSSessionOnConsoleKey : FALSE
+          kCGSSessionUserNameKey : service_user
+        }
+      }
+    }
+    """
+    #expect(MacSystem.consoleUser(from: atLoginWindow) == "")
+
+    // If all sessions are explicitly off-console and Name is absent, return empty string.
+    let allOffConsole = """
+    <dictionary> {
+      SessionInfo : <array> {
+        0 : <dictionary> {
+          kCGSSessionOnConsoleKey : FALSE
+          kCGSSessionUserNameKey : service_user
+        }
+      }
+    }
+    """
+    #expect(MacSystem.consoleUser(from: allOffConsole) == "")
+
+    // Legacy / simplified single-line output.
+    #expect(MacSystem.consoleUser(from: "kCGSSessionUserNameKey : testadmin\n") == "testadmin")
+    #expect(MacSystem.consoleUser(from: "kCGSSessionUserNameKey : loginwindow\n") == "")
+    #expect(MacSystem.consoleUser(from: "  No such key\n") == "")
+}

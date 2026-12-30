@@ -69,6 +69,7 @@ private final class MultiContainerDiskCommands: CommandRunning, @unchecked Senda
     var stubMounted = false
     var includeSecondaryUnmountedMacOS = false
     var consoleUser = "alice"
+    var scutilOutput: String? = nil
     var tmOutput = "Snapshots for disk /:\n"
     var cryptoMigration = false
     var bputilCalls = 0
@@ -94,6 +95,7 @@ private final class MultiContainerDiskCommands: CommandRunning, @unchecked Senda
             return try PropertyListSerialization.data(fromPropertyList: value, format: .xml, options: 0)
         }
         if executable.hasSuffix("scutil") {
+            if let scutilOutput { return Data(scutilOutput.utf8) }
             return Data("kCGSSessionUserNameKey : \(consoleUser)\n".utf8)
         }
         if executable.hasSuffix("bputil") {
@@ -441,6 +443,32 @@ private func makeMultiFixture() throws -> (TemporaryDirectory, MultiContainerDis
     await #expect(throws: (any Error).self) {
         _ = try await engine.inspect()
     }
+}
+
+@Test func multiSessionConsoleUserSelectsActiveConsoleOwner() async throws {
+    let (temp, commands, registry) = try makeMultiFixture()
+    commands.scutilOutput = """
+    <dictionary> {
+      GID : 20
+      Name : alice
+      SessionInfo : <array> {
+        0 : <dictionary> {
+          kCGSSessionOnConsoleKey : FALSE
+          kCGSSessionUserIDKey : 502
+          kCGSSessionUserNameKey : service_user
+        }
+        1 : <dictionary> {
+          kCGSSessionOnConsoleKey : TRUE
+          kCGSSessionUserIDKey : 501
+          kCGSSessionUserNameKey : alice
+        }
+      }
+      UID : 501
+    }
+    """
+    let engine = InstallerEngine(configuration: EngineConfiguration(resourceDirectory: temp.url), commands: commands, boards: registry)
+    let info = try await engine.inspect()
+    #expect(info.administrator == "alice")
 }
 
 // MARK: - C3 & C6 & H2: Preflight Checks
