@@ -144,22 +144,27 @@ private func m5TestProfile(_ original: BoardProfile, firmware: any BoardFirmware
         acceptsUnscopedImages: original.acceptsUnscopedImages)
 }
 
-@Test func m5ProfilesMatchExactHardwareAndRemainDeveloperGated() throws {
+@Test func m5ProfilesMatchExactHardwareAndAvailability() throws {
     let registry = BoardRegistry.builtIn
-    let expected: [(id: String, deviceClass: String, chip: Int64, board: Int64, trackpad: Bool, hasCamera: Bool)] = [
-        ("j813", "j813ap", 0x8142, 0x24, true, true),
-        ("j873s", "j873sap", 0x6050, 0x02, false, false)
+    let expected: [(id: String, deviceClass: String, chip: Int64, board: Int64, trackpad: Bool, hasCamera: Bool, standard: Bool)] = [
+        ("j813", "j813ap", 0x8142, 0x24, true, true, true),
+        ("j815", "j815ap", 0x8142, 0x26, true, false, false),
+        ("j873s", "j873sap", 0x6050, 0x02, false, false, false)
     ]
     for item in expected {
         let hw = HardwareIdentity(deviceClass: item.deviceClass, chipID: item.chip, boardID: item.board)
-        do {
-            _ = try registry.resolve(hw)
-            Issue.record("\(item.id) resolved without developer mode")
-        } catch let error as BoardSupportError {
-            #expect(error.reason == .developerRequired && error.productNumber == item.id)
+        if !item.standard {
+            do {
+                _ = try registry.resolve(hw)
+                Issue.record("\(item.id) resolved without developer mode")
+            } catch let error as BoardSupportError {
+                #expect(error.reason == .developerRequired && error.productNumber == item.id)
+            }
         }
-        let profile = try registry.resolve(hw, developer: true)
+        let profile = try registry.resolve(hw, developer: !item.standard)
         #expect(profile.id == item.id && profile.firmwareMachine == item.id)
+        #expect(profile.availability == (item.standard ? .standard : .developer))
+        #expect(profile.presentation.status == (item.standard ? "Alpha" : "Untested"))
         #expect(profile.minimumMacOS == "27.3" && profile.minimumSystemFirmware == "27.3")
         #expect(profile.restore.version == "27.3")
         #expect(!profile.acceptsUnscopedImages)

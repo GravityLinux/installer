@@ -15,9 +15,8 @@ enum J813 {
             camera: J616cISPData.setfile.forBoard("j813", firmwareName: "apple/isp/j813-imx958.dat")
         ),
         presentation: BoardPresentation(
-            marketingName: "13-inch MacBook Air with M5", symbol: "laptopcomputer", status: "Untested",
-            notes: "WIP M5 bringup. End-to-end installation has not been tested on hardware yet.",
+            marketingName: "13-inch MacBook Air with M5", symbol: "laptopcomputer", status: "Alpha",
+            notes: "",
             powerButtonHelp: "Hold the power button at the top-right of the keyboard until startup options appear.",
-            postInstallNote: "M5 support is under active bringup and requires developer mode until end-to-end hardware installation testing completes."),
-        availability: .developer)
+            postInstallNote: "This is an alpha release and has not been extensively tested yet. Expect rough edges and report any issues you run into."))
 }
