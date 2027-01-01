@@ -844,6 +844,54 @@ private final class EngineState: @unchecked Sendable {
         return nil
     }
 
+    /// Verify that the Stage 2 image on the EFI partition supports nosptm Mach-O / CTXR-D
+    /// before replacing Stage 1 with a Mach-O boot object.
+    private func validateStage2ForMachOUpgrade(variables: [String], scan: Scan) throws {
+        guard let target = BootObject.chainloadTarget(in: variables) else { return }
+        guard let efiPart = scan.partitions.first(where: { !$0.free && $0.uuid.caseInsensitiveCompare(target.uuid) == .orderedSame }) else {
+            throw InstallerError("Could not find the EFI partition (\(target.uuid)) to verify Linux Stage 2 bootloader compatibility. Boot into Gravity Linux and run 'sudo dnf upgrade' before upgrading startup firmware.")
+        }
+        var mountedHere = false
+        let mountURL: URL
+        if let info = try? scan.disk.get(["info", "-plist", efiPart.name]),
+           case let existingPath = string(info["MountPoint"]),
+           !existingPath.isEmpty {
+            mountURL = URL(fileURLWithPath: existingPath)
+        } else {
+            do {
+                mountURL = try scan.disk.mountReadOnly(efiPart.name)
+                mountedHere = true
+            } catch {
+                throw InstallerError("Could not mount the EFI partition (\(efiPart.name)) to verify Linux Stage 2 bootloader compatibility. Boot into Gravity Linux and run 'sudo dnf upgrade' first, then try again.")
+            }
+        }
+        defer {
+            if mountedHere { _ = try? scan.disk.unmount(efiPart.name) }
+        }
+
+        var candidates = [target.path]
+        for fallback in ["graviton/boot.bin", "m1n1/boot.bin"] where !candidates.contains(fallback) {
+            candidates.append(fallback)
+        }
+        var matched: (path: String, url: URL)?
+        for relative in candidates {
+            let url = mountURL.appending(relative)
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
+                matched = (relative, url)
+                break
+            }
+        }
+        guard let found = matched else {
+            throw InstallerError("Could not find the Linux Stage 2 bootloader (\(target.path)) on the EFI partition (\(efiPart.name)); refusing to upgrade startup firmware.")
+        }
+        let stage2Data = try Data(contentsOf: found.url)
+        try require(
+            BootObject.stage2SupportsMachO(stage2Data),
+            "The Linux Stage 2 bootloader (\(found.path)) on this installation is too old for the updated Mach-O stage 1 firmware. Boot into Gravity Linux and run 'sudo dnf upgrade' first, then run Repair or upgrade firmware again from macOS."
+        )
+    }
+
     /// Dynamically discovers partitions for legacy installations (created before
     /// `stage2.json` existed, or repaired with `managedLayout == false`) by
     /// verifying adjacency to macOS and matching `boot.bin`'s EFI UUID.
@@ -980,6 +1028,9 @@ private final class EngineState: @unchecked Sendable {
         let existingBoot = try Data(contentsOf: boot)
         let vars = try BootObject.variables(existingBoot)
         let stage1 = try Stage1Download.load(boot: scan.board.boot, name: scan.board.boot.stage1, repository: configuration.repositoryURL, events: events)
+        if BootObject.isMachO(stage1) || !scan.board.boot.registration.raw {
+            try validateStage2ForMachOUpgrade(variables: vars, scan: scan)
+        }
         let upgradedBoot = try BootObject.build(stage1, variables: vars, alignment: scan.board.boot.registration.alignment)
         let recordURL = resources.appending("stage2.json")
         var record: Stage2Record
@@ -1008,19 +1059,16 @@ private final class EngineState: @unchecked Sendable {
                 }
             }
             InstallPreflight.pruneInactiveBootObjects(prebootVolume: prebootVolume, vgid: os.vgid)
-            _ = try commands.run("/sbin/mount", ["-u", "-w", systemVolume.path], input: nil)
-            let stage2App = systemVolume.appending("Finish Installation.app")
-            if let app = configuration.appBundle {
-                let needsRefresh = !fm.fileExists(atPath: recordURL.path) || !fm.fileExists(atPath: stage2App.appending("Contents/MacOS/\(Stage2Launcher.executableName)").path)
-                if needsRefresh {
-                    try copy(app, stage2App)
-                    try write(existingBoot, to: boot)
-                }
-            }
             let source = currentPreboot.appending("\(scan.current.vgid)/var/db/AdminUserRecoveryInfo.plist")
             let dest = prebootVolume.appending("\(os.vgid)/var/db/AdminUserRecoveryInfo.plist")
             if fm.fileExists(atPath: dest.path) { _ = try commands.run("/usr/bin/chflags", ["noschg", dest.path], input: nil) }
             try copy(source, dest); _ = try commands.run("/usr/bin/chflags", ["schg", dest.path], input: nil)
+            _ = try commands.run("/sbin/mount", ["-u", "-w", systemVolume.path], input: nil)
+            let stage2App = systemVolume.appending("Finish Installation.app")
+            if let app = configuration.appBundle,
+               app.standardizedFileURL != stage2App.standardizedFileURL {
+                try copy(app, stage2App)
+            }
             try write(upgradedBoot, to: boot)
             record.complete = false
             record.developerMode = configuration.developer; record.boardProfileID = scan.board.id; record.hardware = scan.system.hardware

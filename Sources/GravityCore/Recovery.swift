@@ -144,10 +144,37 @@ public enum BootObject {
     private static let lcUUID: UInt32 = 0x1b
     private static let lcUnixThread: UInt32 = 0x5
 
+    public static func isMachO(_ data: Data) -> Bool {
+        data.count >= 32 && readLE32(data, at: 0) == machoMagic64
+    }
+
+    public static func chainloadTarget(in variables: [String]) -> (uuid: String, path: String)? {
+        for entry in variables where entry.hasPrefix("chainload=") {
+            let spec = String(entry.dropFirst("chainload=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let parts = spec.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2 else { continue }
+            let uuid = String(parts[0]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let path = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard UUID(uuidString: uuid) != nil,
+                  !path.isEmpty,
+                  !path.hasPrefix("/"),
+                  !path.split(separator: "/").contains("..") else { continue }
+            return (uuid, path)
+        }
+        return nil
+    }
+
+    /// Stage 2 images built with nosptm Mach-O / CTXR-D support (`v2.0`+) publish
+    /// the `restricted-exec-pool` reserved-memory node; older Stage 2 images crash
+    /// before display initialization when booted by a Mach-O Stage 1.
+    public static func stage2SupportsMachO(_ data: Data) -> Bool {
+        data.range(of: Data("restricted-exec-pool".utf8)) != nil
+    }
+
     public static func build(_ data: Data, variables: [String], alignment: Int = 65536) throws -> Data {
         try require(variables.allSatisfy { $0.canBeConverted(to: .ascii) && !$0.contains("\n") && !$0.contains("\0") }, "Invalid Graviton variables")
         let trailer = Data((variables.map { $0 + "\n" }.joined()).utf8) + Data(count: 4)
-        if data.count >= 32, readLE32(data, at: 0) == machoMagic64 {
+        if isMachO(data) {
             return try rebuildMachO(data, appending: trailer)
         }
         var result = data + trailer

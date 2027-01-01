@@ -34,6 +34,14 @@ if [ -z "$macho_tool" ]; then
 fi
 test -n "$macho_tool" && test -f "$macho_tool"
 mkdir -p "$out_dir"
+raw_name="graviton.bin"
+cp "$stage1_work/graviton.bin" "$out_dir/$raw_name"
+chmod 644 "$out_dir/$raw_name"
+gzip -n -9 -c "$out_dir/$raw_name" > "$out_dir/$raw_name.gz"
+chmod 644 "$out_dir/$raw_name.gz"
+(cd "$out_dir" && /usr/bin/shasum -a 256 "$raw_name" > "$raw_name.sha256")
+(cd "$out_dir" && /usr/bin/shasum -a 256 "$raw_name.gz" > "$raw_name.gz.sha256")
+
 name="graviton.macho"
 python3 "$macho_tool" --exec-size 128M "$stage1_work/graviton.bin" "$out_dir/$name"
 chmod 644 "$out_dir/$name"
@@ -41,4 +49,4 @@ gzip -n -9 -c "$out_dir/$name" > "$out_dir/$name.gz"
 chmod 644 "$out_dir/$name.gz"
 (cd "$out_dir" && /usr/bin/shasum -a 256 "$name" > "$name.sha256")
 (cd "$out_dir" && /usr/bin/shasum -a 256 "$name.gz" > "$name.gz.sha256")
-echo "Prepared $out_dir/$name.gz and $out_dir/$name.gz.sha256 for CDN upload"
+echo "Prepared $out_dir/$raw_name (+ .gz/.sha256) and $out_dir/$name.gz (+ .sha256) for CDN upload"
