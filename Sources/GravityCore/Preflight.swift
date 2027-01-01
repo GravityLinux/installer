@@ -23,8 +23,14 @@ enum InstallPreflight {
         if line.lowercased().contains("(dataless)") { return true }
         guard let info = metadata[name] else { return false }
         if info["Dataless"] as? Bool == true { return true }
-        if info["LimitingContainerShrink"] as? Bool == false { return true }
-        return false
+        // `diskutil apfs listSnapshots -plist` sets `LimitingContainerShrink` to true
+        // only on snapshots that actually restrict shrinking (and omits the key otherwise).
+        return info["LimitingContainerShrink"] as? Bool != true
+    }
+
+    static func timeMachineSnapshotMessage(count: Int) -> String {
+        let noun = count == 1 ? "snapshot is" : "snapshots are"
+        return "Time Machine local \(noun) (\(count)) limiting how far macOS can shrink. Delete local snapshots in Terminal (sudo tmutil deletelocalsnapshots / — or if that exits with status 70, run sudo tmutil thinlocalsnapshots / 999999999999 4 or sudo diskutil apfs deleteSnapshot /System/Volumes/Data -uuid <UUID>), then try again."
     }
 
     static func timeMachineLocalSnapshots(commands: CommandRunning) throws -> [String] {
@@ -44,8 +50,7 @@ enum InstallPreflight {
 
     static func validateTimeMachineSnapshots(commands: CommandRunning) throws {
         let snapshots = try timeMachineLocalSnapshots(commands: commands)
-        try require(snapshots.isEmpty,
-            "Time Machine local snapshots (\(snapshots.count)) may prevent shrinking macOS. Delete local snapshots in Terminal (sudo tmutil deletelocalsnapshots /) or wait for backups to finish, then try again.")
+        try require(snapshots.isEmpty, timeMachineSnapshotMessage(count: snapshots.count))
     }
 
     static func validateFileVaultConversion(container: [String: Any], commands: CommandRunning) throws {

@@ -178,16 +178,20 @@ private final class EngineState: @unchecked Sendable {
             var target = StorageTarget(id: part.id, name: scan.current.label, kind: "resize", totalBytes: part.size, freeBytes: free, maximumBytes: maximum)
             target.existingFreeBytes = existing
             let minInstallBytes = configuration.developer && scan.board.installationModes.contains(.bootloader) ? scan.board.storage.stubBytes : scan.board.storage.minimumLinuxBytes
-            if maximum < scan.board.storage.stubBytes {
+            if maximum < minInstallBytes {
                 let requiredFree = scan.board.storage.macOSReserveBytes + workingBufferBytes
-                target.unavailableReason = free < requiredFree
-                    ? "macOS has \(sizeText(free)) free. At least \(sizeText(requiredFree)) must remain free to keep macOS running and stage recovery files. Free space in macOS to enable this option."
-                    : "APFS cannot currently shrink this volume enough for an installation. Free space or review local snapshots, then check again."
+                if free < requiredFree {
+                    target.unavailableReason = "macOS has \(sizeText(free)) free. At least \(sizeText(requiredFree)) must remain free to keep macOS running and stage recovery files. Free space in macOS to enable this option."
+                } else if scan.system.bootMode == "macOS",
+                          let snapshots = try? InstallPreflight.timeMachineLocalSnapshots(commands: commands),
+                          !snapshots.isEmpty {
+                    target.unavailableReason = InstallPreflight.timeMachineSnapshotMessage(count: snapshots.count)
+                } else if maximum < scan.board.storage.stubBytes {
+                    target.unavailableReason = "APFS cannot currently shrink this volume enough for an installation. Free space or review local snapshots, then check again."
+                }
             } else if scan.system.bootMode == "macOS", existing < minInstallBytes {
                 if (try? InstallPreflight.validateFileVaultConversion(container: part.container, commands: commands)) == nil {
                     target.unavailableReason = "FileVault encryption or decryption is currently in progress on \(scan.current.label). Wait for conversion to finish before resizing macOS, then check again."
-                } else if let snapshots = try? InstallPreflight.timeMachineLocalSnapshots(commands: commands), !snapshots.isEmpty {
-                    target.unavailableReason = "Time Machine local snapshots (\(snapshots.count)) may prevent shrinking macOS. Delete local snapshots in Terminal (sudo tmutil deletelocalsnapshots /) or wait for backups to finish, then check again."
                 }
             }
             result.append(target)
@@ -307,7 +311,6 @@ private final class EngineState: @unchecked Sendable {
         try powerStatus().validate()
         try InstallPreflight.validateTemporaryFreeSpace(requiredBytes: scan.board.restore.temporaryWorkingSpaceBytes)
         if scan.system.bootMode == "macOS" && target.shrinkBytes(for: plan.selection.bytes) > 0 {
-            try InstallPreflight.validateTimeMachineSnapshots(commands: commands)
             if let part = scan.partitions.first(where: { $0.id == target.id }) {
                 try InstallPreflight.validateFileVaultConversion(container: part.container, commands: commands)
             }
@@ -408,7 +411,6 @@ private final class EngineState: @unchecked Sendable {
         try InstallPreflight.validateTemporaryFreeSpace(requiredBytes: first.board.restore.temporaryWorkingSpaceBytes)
         let plannedShrink = targetFirst.shrinkBytes(for: plan.selection.bytes)
         if plannedShrink > 0 {
-            try InstallPreflight.validateTimeMachineSnapshots(commands: commands)
             try InstallPreflight.validateFileVaultConversion(container: selectedFirst.container, commands: commands)
             let estimatedCache = configuration.downloadCache != nil ? InstallPreflight.estimatedDownloadCacheBufferBytes : 0
             try InstallPreflight.validateMacOSWorkingHeadroom(
@@ -481,7 +483,6 @@ private final class EngineState: @unchecked Sendable {
         try require(plan.selection.bytes <= target.maximumBytes, "Available space changed; review a smaller installation")
         let shrinkFromFresh = target.shrinkBytes(for: plan.selection.bytes)
         if shrinkFromFresh > 0 {
-            try InstallPreflight.validateTimeMachineSnapshots(commands: commands)
             try InstallPreflight.validateFileVaultConversion(container: selected.container, commands: commands)
             try InstallPreflight.validateMacOSWorkingHeadroom(
                 macOSFreeBytes: target.freeBytes,
@@ -500,7 +501,14 @@ private final class EngineState: @unchecked Sendable {
             if let macOSBytes = target.resizedMacOSBytes(for: plan.selection.bytes) {
                 didBeginMutation = true
                 events(InstallEvent(.resize))
-                try fresh.disk.resizeContainer(selected.name, to: macOSBytes)
+                do {
+                    try fresh.disk.resizeContainer(selected.name, to: macOSBytes)
+                } catch {
+                    if let snapshots = try? InstallPreflight.timeMachineLocalSnapshots(commands: commands), !snapshots.isEmpty {
+                        throw InstallerError("\(error.localizedDescription). \(InstallPreflight.timeMachineSnapshotMessage(count: snapshots.count))")
+                    }
+                    throw error
+                }
                 try fresh.disk.refresh()
                 guard let free = try fresh.disk.partitions(fresh.name).first(where: { $0.free && $0.name == selected.name }) else { throw InstallerError("Resize completed but no adjacent free space was found; check the disk before continuing") }
                 let alignmentTolerance: Int64 = 16 * 1024 * 1024
