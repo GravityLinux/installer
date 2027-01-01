@@ -8,6 +8,10 @@ if true; then
         echo 'Gravity Linux can only be installed from macOS or recoveryOS.' >&2
         exit 1
     fi
+    if [ "$(id -u)" = 0 ]; then
+        echo 'Gravity Installer cannot be installed as root. Run this command without sudo as your macOS administrator account.' >&2
+        exit 1
+    fi
     export LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8
     export PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
@@ -81,23 +85,19 @@ if true; then
     # The downloaded, verified native helper stages and atomically replaces the app.
     # All options are arguments, never shell code or administrator passwords.
     if [ "$installer_force" = 1 ]; then installer_deploy_flag=--force-deploy; else installer_deploy_flag=--gui; fi
-    installer_can_write=0
-    if [ "$(id -u)" = 0 ]; then
-        installer_can_write=1
-    elif [ -w "$installer_applications" ]; then
-        if [ ! -e "$installer_app" ] || [ -w "$installer_app" ]; then
-            installer_can_write=1
-        fi
+    if [ ! -w "$installer_applications" ]; then
+        echo "Cannot install Gravity Installer into $installer_applications because it is not writable by $(id -un). Run as a macOS administrator account or set GRAVITY_APPLICATIONS_DIR to a writable folder." >&2
+        exit 1
     fi
-    if [ "$installer_can_write" = 1 ]; then
-        "$installer_source" --deploy-app "$installer_app" --expected-release "$installer_version" --update-channel "$installer_channel" \
-            --installer-base "$INSTALLER_BASE" --latest-url "$VERSION_FLAG" --catalog "$INSTALLER_DATA" --repository "$REPO_BASE" \
-            "$installer_deploy_flag" > deployment.json
-    else
-        "$installer_sudo" "$installer_source" --deploy-app "$installer_app" --expected-release "$installer_version" --update-channel "$installer_channel" \
-            --installer-base "$INSTALLER_BASE" --latest-url "$VERSION_FLAG" --catalog "$INSTALLER_DATA" --repository "$REPO_BASE" \
-            "$installer_deploy_flag" > deployment.json
+    if [ -e "$installer_app" ] && [ ! -w "$installer_app" ]; then
+        echo "Cannot update $installer_app because it is not writable by $(id -un) (it may have been installed as root by an older version)." >&2
+        echo "Remove it with: sudo rm -rf \"$installer_app\"" >&2
+        echo "Then run this command again without sudo." >&2
+        exit 1
     fi
+    "$installer_source" --deploy-app "$installer_app" --expected-release "$installer_version" --update-channel "$installer_channel" \
+        --installer-base "$INSTALLER_BASE" --latest-url "$VERSION_FLAG" --catalog "$INSTALLER_DATA" --repository "$REPO_BASE" \
+        "$installer_deploy_flag" > deployment.json
     installer_status=$(/usr/bin/plutil -extract status raw -o - deployment.json)
     installer_display_version=$(/usr/bin/plutil -extract build.version raw -o - deployment.json)
     echo "Gravity Installer $installer_display_version: $installer_status at $installer_app"

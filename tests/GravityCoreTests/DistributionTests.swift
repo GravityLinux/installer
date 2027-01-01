@@ -142,7 +142,7 @@ private final class DistributionFixture {
     } catch { #expect(error.localizedDescription.contains("Set INSTALLER_BASE")) }
     #expect(try fm.contentsOfDirectory(atPath: fixture.applications.path).isEmpty)
 }
-@Test func bootstrapEscalatesWithSudoWhenExistingAppIsReadOnlyEvenIfApplicationsDirIsWritable() throws {
+@Test func bootstrapRefusesReadOnlyExistingAppWithoutEscalatingToRoot() throws {
     guard geteuid() != 0 else { return }
     let fixture = try DistributionFixture()
     // Pre-create an existing Gravity Installer.app that is NOT writable, inside a writable Applications dir.
@@ -153,12 +153,12 @@ private final class DistributionFixture {
 
     do {
         _ = try SystemCommands().run("/usr/bin/env", fixture.environment + ["/bin/sh", "-s", "--", "--update"], input: Data(contentsOf: fixture.bootstrap))
-        Issue.record("Expected bootstrap to escalate via sudo when existing app is read-only")
+        Issue.record("Expected bootstrap to refuse updating a read-only app without escalating to root")
     } catch {
-        #expect(error.localizedDescription.contains("sudo:"))
+        #expect(error.localizedDescription.contains("not writable"))
+        #expect(error.localizedDescription.contains("without sudo"))
     }
-    #expect(fixture.escalations.count == 1)
-    #expect(fixture.escalations.first?.contains("--deploy-app \(existingApp.path)") == true)
+    #expect(fixture.escalations.isEmpty)
     #expect(try String(contentsOf: existingApp.appending("Contents/Info.plist")) == "locked")
 }
 @Test func productionBootstrapMatchesGenericBootstrapExceptDefaultURL() throws {

@@ -72,7 +72,13 @@ public final class InstallerApplicationLock {
     public init(app: URL, exclusive: Bool, create: Bool = false) throws {
         let path = Self.lockFileURL(for: app)
         descriptor = open(path.path, (create ? O_RDWR | O_CREAT : O_RDONLY) | O_CLOEXEC | O_NOFOLLOW, 0o644)
-        try require(descriptor >= 0, "Could not open the installed app's update lock. Run the bootstrap again to repair the app.")
+        if descriptor < 0 {
+            let err = errno
+            if err == EACCES || err == EPERM {
+                throw InstallerError("Could not open the installer update lock (\(path.path)): permission denied (it may be owned by root). Remove it with 'sudo rm -f \"\(path.path)\"' and try again.")
+            }
+            throw InstallerError("Could not open the installed app's update lock (\(path.path), errno \(err)). Run the bootstrap again to repair the app.")
+        }
         if create { _ = fchmod(descriptor, 0o644) }
         if flock(descriptor, (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) != 0 {
             close(descriptor)
@@ -98,6 +104,7 @@ public struct InstallerDeploymentResult: Codable, Sendable {
 public enum InstallerApplication {
     public static func install(source: URL, destination: URL, expectedRelease: String, distribution: InstallerDistribution,
                                force: Bool = false, commands: CommandRunning = SystemCommands()) throws -> InstallerDeploymentResult {
+        try require(geteuid() != 0, "Gravity Installer cannot be installed as root. Run the installer without sudo using your macOS administrator account so automatic updates can work.")
         let source = source.standardizedFileURL, destination = destination.standardizedFileURL
         try distribution.validate()
         try require(destination.pathExtension == "app" && destination.path == URL(fileURLWithPath: distribution.installationPath).standardizedFileURL.path && source != destination, "Invalid installer destination")

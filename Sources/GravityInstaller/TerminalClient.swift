@@ -371,14 +371,26 @@ enum TerminalClient {
            let distribution = InstallerUpdater.installedDistribution() {
             print("\(style.accent("→")) \(style.bold("Checking for updates..."))")
             fflush(stdout)
+            let checkResult: InstallerUpdateCheck?
             do {
-                if case let .available(manifest) = try await InstallerUpdater.check(distribution: distribution) {
-                    let targetLabel = manifest.version ?? manifest.release
+                checkResult = try await InstallerUpdater.check(distribution: distribution)
+            } catch {
+                FileHandle.standardError.write(Data(("Update check skipped: \(error.localizedDescription)\n").utf8))
+                checkResult = nil
+            }
+            if case let .available(manifest) = checkResult {
+                let currentVersion = InstallerBuildInfo.current.version
+                let targetLabel = manifest.version ?? manifest.release
+                let dest = URL(fileURLWithPath: distribution.installationPath)
+                do {
+                    if let issue = InstallerUpdater.inPlaceUpdateIssue(destination: dest) {
+                        throw InstallerError(issue)
+                    }
                     print("\(style.accent("→")) \(style.bold("Updating Gravity Installer to \(targetLabel)..."))")
                     fflush(stdout)
                     let prepared = try await InstallerUpdater.prepareUpdate(manifest: manifest, distribution: distribution)
                     Launcher.releaseApplicationLock()
-                    try InstallerUpdater.applySynchronously(prepared: prepared, allowSudo: true)
+                    try InstallerUpdater.applySynchronously(prepared: prepared)
                     let executable = URL(fileURLWithPath: distribution.installationPath)
                         .appendingPathComponent("Contents/MacOS/gravity-installer").path
                     let relaunchArgs = [executable, "--no-auto-update"] +
@@ -388,10 +400,12 @@ enum TerminalClient {
                     execv(executable, &cArgs)
                     for ptr in cArgs { free(ptr) }
                     throw InstallerError("Updated Gravity Installer, but failed to relaunch (\(errno))")
+                } catch {
+                    Launcher.reacquireApplicationLock()
+                    let message = "Auto-update failed: Gravity Installer \(targetLabel) is available, but updating from \(currentVersion) failed: \(error.localizedDescription)\nUpdate manually by running: curl -sL https://cdn.gravitylinux.org/index.sh | sh"
+                    FileHandle.standardError.write(Data((message + "\n").utf8))
+                    throw InstallerError(message)
                 }
-            } catch {
-                Launcher.reacquireApplicationLock()
-                FileHandle.standardError.write(Data(("Auto-update skipped: \(error.localizedDescription)\n").utf8))
             }
         }
         let info = try await session.inspect()

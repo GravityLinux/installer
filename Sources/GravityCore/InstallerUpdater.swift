@@ -63,15 +63,30 @@ public enum InstallerUpdater {
         return distribution.installerBaseURL.appendingPathComponent("latest.json")
     }
 
-    public static func canUpdateInPlace(destination: URL) -> Bool {
-        if geteuid() == 0 { return true }
+    public static func inPlaceUpdateIssue(destination: URL) -> String? {
+        if geteuid() == 0 {
+            return "Gravity Installer cannot auto-update while running as root. Quit and launch it as your normal macOS user."
+        }
         let dest = destination.standardizedFileURL
         let parent = dest.deletingLastPathComponent()
-        guard fm.isWritableFile(atPath: parent.path) else { return false }
-        if fm.fileExists(atPath: dest.path) && !fm.isWritableFile(atPath: dest.path) { return false }
+        let user = NSUserName()
+        if !fm.isWritableFile(atPath: parent.path) {
+            return "Cannot update \(dest.path) because \(parent.path) is not writable by \(user)."
+        }
+        if fm.fileExists(atPath: dest.path) && !fm.isWritableFile(atPath: dest.path) {
+            let owner = (try? fm.attributesOfItem(atPath: dest.path)[.ownerAccountName] as? String) ?? "another user"
+            return "Cannot update \(dest.path) because it is owned by \(owner) and is not writable by \(user). Remove it with 'sudo rm -rf \"\(dest.path)\"' and reinstall without sudo."
+        }
         let lockFile = InstallerApplicationLock.lockFileURL(for: dest)
-        if fm.fileExists(atPath: lockFile.path) && !fm.isWritableFile(atPath: lockFile.path) { return false }
-        return true
+        if fm.fileExists(atPath: lockFile.path) && !fm.isWritableFile(atPath: lockFile.path) {
+            let owner = (try? fm.attributesOfItem(atPath: lockFile.path)[.ownerAccountName] as? String) ?? "another user"
+            return "Cannot update \(dest.path) because its update lock (\(lockFile.path)) is owned by \(owner) and is not writable by \(user). Remove it with 'sudo rm -f \"\(lockFile.path)\"' and try again."
+        }
+        return nil
+    }
+
+    public static func canUpdateInPlace(destination: URL) -> Bool {
+        inPlaceUpdateIssue(destination: destination) == nil
     }
 
     public static func installedDistribution(bundleURL: URL = Bundle.main.bundleURL) -> InstallerDistribution? {
@@ -280,19 +295,16 @@ public enum InstallerUpdater {
     }
 
     public static func applySynchronously(
-        prepared: PreparedInstallerUpdate,
-        allowSudo: Bool = false
+        prepared: PreparedInstallerUpdate
     ) throws {
+        let dest = URL(fileURLWithPath: prepared.distribution.installationPath)
+        if let issue = inPlaceUpdateIssue(destination: dest) {
+            throw InstallerError(issue)
+        }
         let args = deployArguments(for: prepared, cleanupDirectory: prepared.stagingDirectory)
         let process = Process()
-        let dest = URL(fileURLWithPath: prepared.distribution.installationPath)
-        if canUpdateInPlace(destination: dest) || !allowSudo {
-            process.executableURL = prepared.executableURL
-            process.arguments = args
-        } else {
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
-            process.arguments = [prepared.executableURL.path] + args
-        }
+        process.executableURL = prepared.executableURL
+        process.arguments = args
         let stderrPipe = Pipe()
         process.standardOutput = FileHandle.nullDevice
         process.standardError = stderrPipe

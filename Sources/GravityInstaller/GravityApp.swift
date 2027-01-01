@@ -164,8 +164,8 @@ private typealias T = InstallerTheme
                     Text(model.failureTitle).font(T.font(24, .semibold)).tracking(-0.24)
                     Text(model.error ?? "An unexpected error occurred.").font(T.font(14)).foregroundStyle(T.muted).lineSpacing(4).padding(.vertical, 2).frame(maxWidth: 480, alignment: .leading).textSelection(.enabled)
                 }.fixedSize(horizontal: false, vertical: true)
-                if model.changesMayHaveStarted {
-                    note("How to recover", detail: failureRecoveryDetail, icon: "exclamationmark.triangle")
+                if model.changesMayHaveStarted || model.failureOperation == .autoUpdate {
+                    note(model.failureOperation == .autoUpdate ? "How to update manually" : "How to recover", detail: failureRecoveryDetail, icon: model.failureOperation == .autoUpdate ? "arrow.down.circle" : "exclamationmark.triangle")
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -536,6 +536,8 @@ private typealias T = InstallerTheme
             return "Boot registration did not complete; your macOS installation is unaffected. Click “Check This Mac Again” to retry, open Terminal to run the manual commands below, or restart into macOS and choose Repair. Full log: /var/log/gravity-installer.log"
         case .inspect:
             return "Review the details below and click “Check This Mac Again”. Full log: /var/log/gravity-installer.log"
+        case .autoUpdate:
+            return "Quit this installer and update manually in Terminal without sudo by running:\ncurl -sL https://cdn.gravitylinux.org/index.sh | sh"
         }
     }
     private func existingAction(_ operation: MaintenanceOperation) -> some View {
@@ -608,7 +610,9 @@ private typealias T = InstallerTheme
                     PillButton(title: "Shut Down", primary: true) { Task { await model.power(restart: false) } }.disabled(model.busy)
                 } else { PillButton(title: "Finalize Installation", primary: true) { model.credentialsSheet = true }.disabled(model.stage2?.ready != true || model.busy) }
             case .complete: PillButton(title: "Restart", primary: true) { Task { await model.power(restart: true) } }.disabled(model.busy)
-            case .failure: PillButton(title: "Quit") { NSApp.terminate(nil) }; PillButton(title: "Check This Mac Again", primary: true) { model.error = nil; Task { await model.load() } }
+            case .failure:
+                PillButton(title: "Quit") { NSApp.terminate(nil) }
+                PillButton(title: model.failureOperation == .autoUpdate ? "Try Again" : "Check This Mac Again", primary: true) { Task { await model.retryLoad() } }
             case .unsupported:
                 PillButton(title: "Quit") { NSApp.terminate(nil) }
                 if model.supportIssue?.reason == .developerRequired { PillButton(title: "Developer Options…", primary: true) { model.developerSheet = true } }
@@ -670,13 +674,38 @@ private typealias T = InstallerTheme
             }
             VStack(alignment: .leading, spacing: 12) {
                 if showOwnerPicker {
-                    HStack(spacing: 12) {
-                        Text("Account").frame(width: 84, alignment: .trailing)
-                        Picker("Account", selection: $model.username) {
+                    HStack(alignment: .top, spacing: 12) {
+                        Text("Account").frame(width: 84, alignment: .trailing).padding(.top, 8)
+                        let ownerRows = VStack(spacing: 6) {
                             ForEach(owners, id: \.username) { account in
-                                Text(account.displayLabel).tag(account.username)
+                                let selected = model.username == account.username
+                                Button { model.username = account.username } label: {
+                                    HStack(spacing: 10) {
+                                        radio(selected: selected)
+                                        Text(account.displayLabel)
+                                            .font(T.font(13, selected ? .medium : .regular))
+                                            .foregroundStyle(T.ink)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(selected ? T.surface : .white, in: RoundedRectangle(cornerRadius: 6))
+                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(selected ? T.accent : T.hairline, lineWidth: selected ? 1.5 : 1))
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(account.displayLabel)
+                                .accessibilityAddTraits(selected ? .isSelected : [])
                             }
-                        }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        if owners.count > 4 {
+                            ScrollView { ownerRows }.frame(maxHeight: 152)
+                        } else {
+                            ownerRows
+                        }
                     }
                 } else if let owner = singleOwner {
                     HStack(spacing: 12) {

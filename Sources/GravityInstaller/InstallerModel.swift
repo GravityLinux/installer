@@ -4,7 +4,7 @@ import AppKit
 import GravityCore
 
 enum Screen: Int { case checkingUpdates = -2, checking = -1, welcome, storage, software, review, installing, restart, finalize, complete, existing, failure, removed, unsupported }
-enum FailureOperation: Sendable { case inspect, install, repair, upgrade, uninstall, stage2 }
+enum FailureOperation: Sendable { case inspect, install, repair, upgrade, uninstall, stage2, autoUpdate }
 
 @MainActor final class InstallerModel: ObservableObject {
     @Published var screen: Screen = .checking
@@ -181,7 +181,14 @@ enum FailureOperation: Sendable { case inspect, install, repair, upgrade, uninst
             _ = try await engine.checkBoardSupport()
             if launch.configuration.stage2URL != nil {
                 let status = try await engine.stage2Status(); stage2 = status; volumeName = status.name
-                if !status.administrator.isEmpty { username = status.administrator }
+                let owners = status.administrators.filter(\.volumeOwner)
+                if !status.administrator.isEmpty && (owners.isEmpty || owners.contains(where: { $0.username == status.administrator })) {
+                    username = status.administrator
+                } else if let firstOwner = owners.first {
+                    username = firstOwner.username
+                } else if !status.administrator.isEmpty {
+                    username = status.administrator
+                }
                 if status.developerMode && (!developer || !developerOptions.allowUnsupportedMacs) {
                     developer = true; developerOptions.allowUnsupportedMacs = true; createEngine()
                 }
@@ -300,14 +307,34 @@ enum FailureOperation: Sendable { case inspect, install, repair, upgrade, uninst
         }
     }
 
+    func retryLoad() async {
+        if failureOperation == .autoUpdate {
+            hasCheckedForUpdates = false
+        }
+        error = nil
+        await load()
+    }
+
     private func performAutomaticUpdate() async -> Bool {
-        guard let distribution = InstallerUpdater.installedDistribution(),
-              InstallerUpdater.canUpdateInPlace(destination: URL(fileURLWithPath: distribution.installationPath)) else {
+        guard let distribution = InstallerUpdater.installedDistribution() else {
             return false
         }
+        let checkResult: InstallerUpdateCheck
         do {
-            let result = try await InstallerUpdater.check(distribution: distribution)
-            guard case let .available(manifest) = result else { return false }
+            checkResult = try await InstallerUpdater.check(distribution: distribution)
+        } catch {
+            FileHandle.standardError.write(Data(("Update check skipped: \(error.localizedDescription)\n").utf8))
+            return false
+        }
+        guard case let .available(manifest) = checkResult else { return false }
+
+        let currentBuild = InstallerBuildInfo.current
+        let targetLabel = manifest.version ?? manifest.release
+        let destination = URL(fileURLWithPath: distribution.installationPath)
+        do {
+            if let issue = InstallerUpdater.inPlaceUpdateIssue(destination: destination) {
+                throw InstallerError(issue)
+            }
             updateStatusTitle = "Updating Installer"
             let prepared = try await InstallerUpdater.prepareUpdate(manifest: manifest, distribution: distribution)
             let userArgs = InstallerUpdater.relaunchArgumentsPreservingUserFlags(Array(CommandLine.arguments.dropFirst()))
@@ -315,8 +342,21 @@ enum FailureOperation: Sendable { case inspect, install, repair, upgrade, uninst
             Launcher.releaseApplicationLock()
             exit(0)
         } catch {
-            FileHandle.standardError.write(Data(("Auto-update skipped: \(error.localizedDescription)\n").utf8))
-            return false
+            let reason = error.localizedDescription
+            FileHandle.standardError.write(Data(("Auto-update failed (installed \(currentBuild.version), latest \(targetLabel)): \(reason)\n").utf8))
+            failureTitle = "Auto-update failed"
+            failureOperation = .autoUpdate
+            changesMayHaveStarted = false
+            self.error = "Gravity Installer \(targetLabel) is available, but updating from \(currentBuild.version) failed: \(reason)"
+            details = [
+                "Installed version: \(currentBuild.description)",
+                "Available version: \(targetLabel) (\(manifest.release))",
+                "App location: \(distribution.installationPath)",
+                "Error: \(reason)",
+                "Manual update command: curl -sL https://cdn.gravitylinux.org/index.sh | sh",
+            ]
+            screen = .failure
+            return true
         }
     }
 }

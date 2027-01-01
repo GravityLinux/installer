@@ -86,6 +86,7 @@ private final class InstallerWindowHostView: NSView {
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
             window.styleMask.insert(.fullSizeContentView)
+            window.appearance = NSAppearance(named: .aqua)
             window.backgroundColor = .white
             window.isMovableByWindowBackground = true
             window.makeFirstResponder(nil)
