@@ -16,7 +16,7 @@ enum QualifiedRestore {
         restoreBundleFallback: "restore")
 
     // Qualified against Apple's released macOS 27.3 (26C62) universal restore
-    // IPSW; its BuildManifest includes j813ap (t8142) and j873sap (t6050).
+    // IPSW; its BuildManifest includes j813ap/j815ap (t8142) and j873sap (t6050).
     static let v27_3 = RestoreProfile(
         version: "27.3",
         url: URL(string: "https://updates.cdn-apple.com/2026FallFCS/4686dae0-e307-41d0-91de-505318423d84/UniversalMac_27.3_26C62_Restore.ipsw")!,
