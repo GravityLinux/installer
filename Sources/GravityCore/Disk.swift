@@ -60,8 +60,88 @@ struct MacSystem {
         } else { bootMode = Self.environment(policy) }
         macOS = string(try plist(URL(fileURLWithPath: "/System/Library/CoreServices/SystemVersion.plist"))["ProductVersion"])
         let console = String(decoding: try commands.run("/usr/sbin/scutil", [], input: Data("show State:/Users/ConsoleUser\n".utf8)), as: UTF8.self)
-        let rawUser = console.components(separatedBy: "\n").first { $0.contains("kCGSSessionUserNameKey : ") }?.components(separatedBy: " : ").last?.trimmingCharacters(in: .whitespaces) ?? ""
-        loginUser = rawUser == "loginwindow" ? "" : rawUser
+        loginUser = Self.consoleUser(from: console)
+    }
+    static func consoleUser(from output: String) -> String {
+        func normalize(_ raw: String) -> String {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed == "loginwindow" ? "" : trimmed
+        }
+
+        var depth = 0
+        var topLevelName: String?
+        var sessions: [(user: String, onConsole: Bool?)] = []
+        var inSession = false
+        var sessionDepth = 0
+        var sessionUser: String?
+        var sessionOnConsole: Bool?
+        var firstBareUser: String?
+
+        for rawLine in output.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty { continue }
+
+            if line.hasSuffix("{") {
+                depth += 1
+                if !inSession && depth >= 3 && line.contains("<dictionary>") {
+                    inSession = true
+                    sessionDepth = depth
+                    sessionUser = nil
+                    sessionOnConsole = nil
+                }
+                continue
+            }
+
+            if line == "}" {
+                if inSession && depth == sessionDepth {
+                    if let user = sessionUser {
+                        sessions.append((user: user, onConsole: sessionOnConsole))
+                    }
+                    inSession = false
+                    sessionUser = nil
+                    sessionOnConsole = nil
+                }
+                depth = max(0, depth - 1)
+                continue
+            }
+
+            guard let sep = line.range(of: " : ") else { continue }
+            let key = String(line[..<sep.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let value = String(line[sep.upperBound...]).trimmingCharacters(in: .whitespaces)
+
+            if depth == 1 && key == "Name" {
+                topLevelName = value
+            }
+            if inSession {
+                if key == "kCGSSessionUserNameKey" {
+                    sessionUser = value
+                } else if key == "kCGSSessionOnConsoleKey" {
+                    let upper = value.uppercased()
+                    if upper == "TRUE" || upper == "1" {
+                        sessionOnConsole = true
+                    } else if upper == "FALSE" || upper == "0" {
+                        sessionOnConsole = false
+                    }
+                }
+            }
+            if key == "kCGSSessionUserNameKey" && firstBareUser == nil {
+                firstBareUser = value
+            }
+        }
+
+        if let name = topLevelName, !name.isEmpty {
+            return normalize(name)
+        }
+        if let onConsole = sessions.first(where: { $0.onConsole == true }) {
+            return normalize(onConsole.user)
+        }
+        if sessions.contains(where: { $0.onConsole != nil }) {
+            return ""
+        }
+        if let bare = firstBareUser {
+            return normalize(bare)
+        }
+        return ""
     }
     static func deviceTree(_ data: Data) throws -> [String: Any] {
         var raw = data
