@@ -859,22 +859,39 @@ private final class EngineState: @unchecked Sendable {
         guard let efiPart = scan.partitions.first(where: { !$0.free && $0.uuid.caseInsensitiveCompare(target.uuid) == .orderedSame }) else {
             throw InstallerError("Could not find the EFI partition (\(target.uuid)) to verify Linux Stage 2 bootloader compatibility. Boot into Gravity Linux and run 'sudo dnf upgrade' before upgrading startup firmware.")
         }
-        var mountedHere = false
+        var mountedViaDiskutil = false
+        var tempMountURL: URL?
         let mountURL: URL
         if let info = try? scan.disk.get(["info", "-plist", efiPart.name]),
            case let existingPath = string(info["MountPoint"]),
            !existingPath.isEmpty {
             mountURL = URL(fileURLWithPath: existingPath)
+        } else if let url = try? scan.disk.mountReadOnly(efiPart.name) {
+            mountURL = url
+            mountedViaDiskutil = true
         } else {
-            do {
-                mountURL = try scan.disk.mountReadOnly(efiPart.name)
-                mountedHere = true
-            } catch {
-                throw InstallerError("Could not mount the EFI partition (\(efiPart.name)) to verify Linux Stage 2 bootloader compatibility. Boot into Gravity Linux and run 'sudo dnf upgrade' first, then try again.")
+            let tmpDir = fm.temporaryDirectory.appendingPathComponent("gravity-efi-\(UUID().uuidString)", isDirectory: true)
+            if (try? fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)) != nil,
+               (try? commands.run("/sbin/mount_msdos", ["-o", "rdonly", "/dev/" + efiPart.name, tmpDir.path], input: nil)) != nil {
+                mountURL = tmpDir
+                tempMountURL = tmpDir
+            } else {
+                try? fm.removeItem(at: tmpDir)
+                do {
+                    mountURL = try scan.disk.mount(efiPart.name)
+                    mountedViaDiskutil = true
+                } catch {
+                    throw InstallerError("Could not mount the EFI partition (\(efiPart.name)) to verify Linux Stage 2 bootloader compatibility: \(describeFailure(error)).")
+                }
             }
         }
         defer {
-            if mountedHere { _ = try? scan.disk.unmount(efiPart.name) }
+            if let tmpDir = tempMountURL {
+                _ = try? commands.run("/sbin/umount", [tmpDir.path], input: nil)
+                try? fm.removeItem(at: tmpDir)
+            } else if mountedViaDiskutil {
+                scan.disk.unmountCleanly(efiPart.name)
+            }
         }
 
         var candidates = [target.path]
