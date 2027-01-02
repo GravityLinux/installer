@@ -10,6 +10,6 @@ enum J773s {
         firmware: M4Firmware(board: "j773s", radio: BroadcomRadioFirmware(module: "sakhalin"), trackpad: false, collectFactoryCalibration: true),
         presentation: BoardPresentation(marketingName: "Mac mini with M4 Pro", symbol: "macmini", status: "Alpha",
             notes: "",
-            powerButtonHelp: "On your Mac mini, the power button is on the bottom, near the back-left corner.",
+            powerButtonHelp: BoardPresentation.PowerButtonHelp.macMini,
             postInstallNote: "This is an alpha release and has not been extensively tested yet. Expect rough edges and report any issues you run into."))
 }

@@ -10,7 +10,7 @@ enum J575c {
         firmware: M4Firmware(board: "j575c", radio: BroadcomRadioFirmware(module: "aruba"), trackpad: false),
         presentation: BoardPresentation(marketingName: "Mac Studio with M4 Max", symbol: "desktopcomputer", status: "Untested",
             notes: "Untested on hardware.",
-            powerButtonHelp: "Hold the power button on the back of your Mac Studio until startup options appear.",
+            powerButtonHelp: BoardPresentation.PowerButtonHelp.macStudio,
             postInstallNote: "Installation and hardware behavior have not been tested on this board."),
         availability: .developer)
 }

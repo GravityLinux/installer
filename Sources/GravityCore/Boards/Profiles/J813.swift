@@ -17,6 +17,6 @@ enum J813 {
         presentation: BoardPresentation(
             marketingName: "13-inch MacBook Air with M5", symbol: "laptopcomputer", status: "Alpha",
             notes: "",
-            powerButtonHelp: "Hold the power button at the top-right of the keyboard until startup options appear.",
+            powerButtonHelp: BoardPresentation.PowerButtonHelp.laptop,
             postInstallNote: "This is an alpha release and has not been extensively tested yet. Expect rough edges and report any issues you run into."))
 }

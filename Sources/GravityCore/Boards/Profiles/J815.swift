@@ -13,7 +13,7 @@ enum J815 {
         presentation: BoardPresentation(
             marketingName: "15-inch MacBook Air with M5", symbol: "laptopcomputer", status: "Untested",
             notes: "WIP M5 bringup. End-to-end installation has not been tested on hardware yet.",
-            powerButtonHelp: "Hold the power button at the top-right of the keyboard until startup options appear.",
+            powerButtonHelp: BoardPresentation.PowerButtonHelp.laptop,
             postInstallNote: "M5 support is under active bringup and requires developer mode until end-to-end hardware installation testing completes."),
         availability: .developer)
 }

@@ -10,7 +10,7 @@ enum J773g {
         firmware: J773gFirmware(),
         presentation: BoardPresentation(marketingName: "Mac mini with M4", symbol: "macmini", status: "Alpha",
             notes: "",
-            powerButtonHelp: "On your Mac mini, the power button is on the bottom, near the back-left corner.",
+            powerButtonHelp: BoardPresentation.PowerButtonHelp.macMini,
             postInstallNote: "Good to know in this alpha: sleep doesn’t work yet, so shut down when you’re done."),
         acceptsUnscopedImages: true)
 }

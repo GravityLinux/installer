@@ -372,7 +372,7 @@ private typealias T = InstallerTheme
     }
     private var restart: some View {
         VStack(alignment: .leading, spacing: 20) {
-            heading("One restart to finish", "Your Mac needs to start up in startup options, Apple’s built-in recovery mode, to finish installing. It takes about a minute.")
+            heading("One restart to finish")
             HStack(alignment: .top, spacing: 14) {
                 restartStep(1, "Shut down", "Click Shut Down below.")
                 restartStep(2, "Wait 20 seconds", "Give your Mac time to fully power off.")
@@ -422,7 +422,7 @@ private typealias T = InstallerTheme
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     Label("You’re in startup options", systemImage: "checkmark").font(T.font(13, .medium)).foregroundStyle(T.green)
-                    heading("Finish installing Gravity Linux", "One last step adds Gravity Linux to your Mac’s startup options.", size: 28)
+                    heading("Finish installing Gravity Linux", size: 28)
                 }
                 note(stage2OwnerHint, icon: "lock")
                 if !model.details.isEmpty {
@@ -621,7 +621,9 @@ private typealias T = InstallerTheme
                 PillButton(title: "Quit") { NSApp.terminate(nil) }
                 PillButton(title: "Continue", primary: true) {}.disabled(true)
             case .installing:
-                PillButton(title: "Open Terminal") { GravityApp.openTerminal() }
+                if model.stage2 != nil {
+                    PillButton(title: "Open Terminal") { GravityApp.openTerminal() }
+                }
                 PillButton(title: "Quit") { NSApp.terminate(nil) }
             }
         }.padding(.horizontal, 24).frame(height: 64).overlay(alignment: .top) { T.hairline.frame(height: 1) }
@@ -664,12 +666,9 @@ private typealias T = InstallerTheme
             return "Enter your Mac owner login"
         }()
         return VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .top, spacing: 14) {
+            HStack(alignment: .center, spacing: 14) {
                 Image(systemName: "lock").font(.system(size: 28)).frame(width: 28)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(T.font(16, .semibold)).fixedSize(horizontal: false, vertical: true)
-                    Text(model.stage2 == nil ? "This authorizes the changes you reviewed." : "This allows Gravity Linux to be added to your startup options.").font(T.font(13)).foregroundStyle(T.muted).lineSpacing(2)
-                }
+                Text(title).font(T.font(16, .semibold)).fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .leading, spacing: 12) {
                 if showOwnerPicker {

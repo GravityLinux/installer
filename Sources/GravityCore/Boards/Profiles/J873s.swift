@@ -12,7 +12,7 @@ enum J873s {
         presentation: BoardPresentation(
             marketingName: "Mac mini with M5 Pro", symbol: "macmini", status: "Untested",
             notes: "WIP M5 Pro bringup. End-to-end installation has not been tested on hardware yet.",
-            powerButtonHelp: "On your Mac mini, the power button is on the bottom, near the back-left corner.",
+            powerButtonHelp: BoardPresentation.PowerButtonHelp.macMini,
             postInstallNote: "M5 Pro support is under active bringup and requires developer mode until end-to-end hardware installation testing completes."),
         availability: .developer)
 }

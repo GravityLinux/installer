@@ -8,6 +8,6 @@ enum J713 {
         firmwareMachine: "j713", firmware: J713Firmware(),
         presentation: BoardPresentation(marketingName: "13-inch MacBook Air with M4", symbol: "laptopcomputer", status: "Alpha",
             notes: "",
-            powerButtonHelp: "Hold the power button at the top-right of the keyboard until startup options appear.",
+            powerButtonHelp: BoardPresentation.PowerButtonHelp.laptop,
             postInstallNote: "This board’s installation and hardware support still require device qualification."))
 }

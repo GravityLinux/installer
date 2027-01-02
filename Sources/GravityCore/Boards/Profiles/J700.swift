@@ -8,6 +8,6 @@ enum J700 {
         firmwareMachine: "j700", firmware: J700Firmware(),
         presentation: BoardPresentation(marketingName: "MacBook Neo with A18 Pro", symbol: "laptopcomputer", status: "Alpha",
             notes: "",
-            powerButtonHelp: "Hold the power button at the top-right of the keyboard until startup options appear.",
+            powerButtonHelp: BoardPresentation.PowerButtonHelp.laptop,
             postInstallNote: "Sleep and native boot still need qualification. Wi-Fi operating calibration currently follows the driver’s qualified 6 GHz group 28 policy."))
 }

@@ -11,6 +11,6 @@ enum J715 {
             camera: J616cISPData.setfile.forBoard("j715")),
         presentation: BoardPresentation(marketingName: "15-inch MacBook Air with M4", symbol: "laptopcomputer", status: "Alpha",
             notes: "",
-            powerButtonHelp: "Hold the power button at the top-right of the keyboard until startup options appear.",
+            powerButtonHelp: BoardPresentation.PowerButtonHelp.laptop,
             postInstallNote: "This is an alpha release and has not been extensively tested yet. Expect rough edges and report any issues you run into."))
 }

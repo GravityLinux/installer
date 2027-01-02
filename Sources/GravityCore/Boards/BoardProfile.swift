@@ -12,6 +12,13 @@ public struct HardwareIdentity: Codable, Equatable, Sendable {
 }
 
 public struct BoardPresentation: Codable, Sendable {
+    public enum PowerButtonHelp {
+        public static let laptop = "Hold the power button at the top-right of the keyboard until startup options appear."
+        public static let macMini = "Hold the power button on the bottom of your Mac mini (near the back-left corner) until startup options appear."
+        public static let macStudio = "Hold the power button on the back of your Mac Studio until startup options appear."
+        public static let iMac = "Hold the power button on the back of your iMac (bottom-left corner) until startup options appear."
+    }
+
     public internal(set) var productNumber = ""
     public let marketingName: String
     public let symbol: String
