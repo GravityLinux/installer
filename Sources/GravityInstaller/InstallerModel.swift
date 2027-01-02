@@ -119,26 +119,32 @@ enum FailureOperation: Sendable { case inspect, install, repair, upgrade, uninst
     var board: BoardPresentation? { inspection?.board ?? stage2?.board }
     var selectedInstallation: ExistingInstallation? { inspection?.existing.first { $0.id == selectedExisting } }
     var partitionLayout: PartitionLayout? { target.map { PartitionLayout(target: $0, requestedBytes: allocationBytes) } }
-    var requiredInstallBytes: Int64 { software?.minimumBytes ?? inspection?.minimumInstallBytes ?? 30_000_000_000 }
+    var storageMinimumBytes: Int64 { inspection?.minimumInstallBytes ?? 30_000_000_000 }
+    var requiredInstallBytes: Int64 { software?.minimumBytes ?? storageMinimumBytes }
     var maximumGB: Double { Double(target?.maximumBytes ?? 0) / 1e9 }
     var sizeGB: Double {
         get { Double(allocationBytes) / 1e9 }
-        set { allocationBytes = StorageAllocation.clampedAllocationBytes(Int64((newValue * 1e9).rounded()), for: target) }
+        set { allocationBytes = StorageAllocation.clampedAllocationBytes(Int64((newValue * 1e9).rounded()), for: target, minimumBytes: storageMinimumBytes) }
     }
     var partitionTotalGB: Double { Double(target?.diagramTotalBytes ?? 0) / 1e9 }
     var partitionBoundaryGB: Double { partitionTotalGB - Double(allocationBytes) / 1e9 }
     var macOSGB: Double { partitionLayout?.macOSGB ?? 0 }
-    var insufficientCapacity: Bool { StorageAllocation.hasInsufficientCapacity(on: target, requiredBytes: requiredInstallBytes) }
+    var insufficientCapacity: Bool { StorageAllocation.hasInsufficientCapacity(on: target, requiredBytes: storageMinimumBytes) }
+    var validStorageAllocation: Bool { StorageAllocation.isValidAllocation(allocationBytes, on: target, requiredBytes: storageMinimumBytes) }
     var validAllocation: Bool { StorageAllocation.isValidAllocation(allocationBytes, on: target, requiredBytes: requiredInstallBytes) }
+
+    func canSelectSoftware(_ item: Software) -> Bool {
+        StorageAllocation.isValidAllocation(allocationBytes, on: target, requiredBytes: item.minimumBytes)
+    }
 
     func setPartitionBoundaryGB(_ value: Double, snap: Bool = false) {
         guard let target else { return }
-        allocationBytes = StorageAllocation.allocationBytes(forBoundaryGB: value, target: target, snapToDisplayStep: snap)
+        allocationBytes = StorageAllocation.allocationBytes(forBoundaryGB: value, target: target, snapToDisplayStep: snap, minimumBytes: storageMinimumBytes)
     }
 
     func stepAllocation(increase: Bool) {
         guard let target else { return }
-        allocationBytes = StorageAllocation.steppedAllocationBytes(currentBytes: allocationBytes, increase: increase, target: target)
+        allocationBytes = StorageAllocation.steppedAllocationBytes(currentBytes: allocationBytes, increase: increase, target: target, minimumBytes: storageMinimumBytes)
     }
 
     var active: Int {
@@ -196,9 +202,9 @@ enum FailureOperation: Sendable { case inspect, install, repair, upgrade, uninst
             } else {
                 let info = try await engine.inspect(); inspection = info
                 softwareID = info.software.first?.id ?? ""
-                let defaultTarget = StorageAllocation.defaultTarget(in: info, minimumBytes: requiredInstallBytes)
+                let defaultTarget = StorageAllocation.defaultTarget(in: info, minimumBytes: storageMinimumBytes)
                 targetID = defaultTarget?.id ?? ""
-                allocationBytes = StorageAllocation.initialAllocationBytes(for: defaultTarget)
+                allocationBytes = StorageAllocation.initialAllocationBytes(for: defaultTarget, minimumBytes: storageMinimumBytes)
                 username = info.administrator; selectedExisting = info.existing.first?.id ?? ""
                 clampSize(); screen = info.existing.isEmpty ? .welcome : .existing
             }
@@ -210,7 +216,7 @@ enum FailureOperation: Sendable { case inspect, install, repair, upgrade, uninst
     }
 
     func clampSize() {
-        allocationBytes = StorageAllocation.clampedAllocationBytes(allocationBytes, for: target)
+        allocationBytes = StorageAllocation.clampedAllocationBytes(allocationBytes, for: target, minimumBytes: storageMinimumBytes)
     }
 
     func chooseSoftware() async {
@@ -220,12 +226,9 @@ enum FailureOperation: Sendable { case inspect, install, repair, upgrade, uninst
         do {
             let choices = try await engine.availableSoftware()
             inspection?.software = choices
-            if !choices.contains(where: { $0.id == softwareID }) {
-                if let target {
-                    softwareID = StorageAllocation.compatibleSoftware(choices, for: target).first?.id ?? choices.first?.id ?? ""
-                } else {
-                    softwareID = choices.first?.id ?? ""
-                }
+            let fitting = choices.filter { canSelectSoftware($0) }
+            if !fitting.contains(where: { $0.id == softwareID }) {
+                softwareID = fitting.first?.id ?? ""
             }
             clampSize()
         } catch {

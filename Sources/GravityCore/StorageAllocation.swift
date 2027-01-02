@@ -52,8 +52,9 @@ public enum StorageAllocation {
         software.filter { target.canHost($0) }
     }
 
-    public static func initialAllocationBytes(for target: StorageTarget?) -> Int64 {
-        target?.unallocatedBytes ?? 0
+    public static func initialAllocationBytes(for target: StorageTarget?, minimumBytes: Int64 = 0) -> Int64 {
+        let initial = max(target?.unallocatedBytes ?? 0, minimumBytes)
+        return clampedAllocationBytes(initial, for: target, minimumBytes: minimumBytes)
     }
 
     public static func suggestedAllocationBytes(for target: StorageTarget, software: Software) -> Int64 {
@@ -71,47 +72,51 @@ public enum StorageAllocation {
         target.map { !$0.canAllocate($0.maximumBytes, minimumBytes: requiredBytes) } ?? true
     }
 
-    public static func clampedAllocationBytes(_ bytes: Int64, for target: StorageTarget?) -> Int64 {
-        target?.boundedAllocation(bytes) ?? max(0, alignDown(bytes))
+    public static func clampedAllocationBytes(_ bytes: Int64, for target: StorageTarget?, minimumBytes: Int64 = 0) -> Int64 {
+        guard let target else { return max(max(0, alignDown(minimumBytes)), alignDown(bytes)) }
+        let floor = target.boundedAllocation(minimumBytes)
+        return max(floor, target.boundedAllocation(bytes))
     }
 
-    public static func allocationBytes(forBoundaryGB boundaryGB: Double, target: StorageTarget, snapToDisplayStep: Bool = false) -> Int64 {
+    public static func allocationBytes(forBoundaryGB boundaryGB: Double, target: StorageTarget, snapToDisplayStep: Bool = false, minimumBytes: Int64 = 0) -> Int64 {
+        let floor = target.boundedAllocation(minimumBytes)
         let totalGB = Double(target.diagramTotalBytes) / 1e9
         let requested = (totalGB - boundaryGB) * 1e9
         guard snapToDisplayStep else {
-            return target.boundedAllocation(Int64(requested.rounded()))
+            return max(floor, target.boundedAllocation(Int64(requested.rounded())))
         }
         let maxBytes = target.maximumBytes
         guard maxBytes > 0 else { return 0 }
         if maxBytes < 1_000_000_000 || target.diagramTotalBytes < 2_000_000_000 {
             let threshold = Double(maxBytes) * 0.02
-            if requested <= threshold { return 0 }
+            if requested <= Double(floor) + threshold { return floor }
             if requested >= Double(maxBytes) - threshold { return maxBytes }
             let step: Double = maxBytes >= 100_000_000 ? 10_000_000 : 1_048_576
             let snapped = (requested / step).rounded() * step
-            return target.boundedAllocation(Int64(snapped.rounded()))
+            return max(floor, target.boundedAllocation(Int64(snapped.rounded())))
         }
-        if requested <= 250_000_000 { return 0 }
+        if requested <= Double(floor) + 250_000_000 { return floor }
         if requested >= Double(maxBytes) - 250_000_000 { return maxBytes }
         let snappedGB = (requested / 1e9).rounded()
-        return target.boundedAllocation(Int64((snappedGB * 1e9).rounded()))
+        return max(floor, target.boundedAllocation(Int64((snappedGB * 1e9).rounded())))
     }
 
-    public static func steppedAllocationBytes(currentBytes: Int64, increase: Bool, target: StorageTarget) -> Int64 {
+    public static func steppedAllocationBytes(currentBytes: Int64, increase: Bool, target: StorageTarget, minimumBytes: Int64 = 0) -> Int64 {
+        let floor = target.boundedAllocation(minimumBytes)
         let maxBytes = target.maximumBytes
         guard maxBytes > 0 else { return 0 }
         if maxBytes < 1_000_000_000 {
             let step = max(Int64(1_048_576), alignDown(maxBytes / 10))
             let next = currentBytes + (increase ? step : -step)
-            return target.boundedAllocation(increase ? min(maxBytes, next) : max(0, next))
+            return max(floor, target.boundedAllocation(increase ? min(maxBytes, next) : max(floor, next)))
         }
         let currentGB = (Double(currentBytes) / 1e9).rounded()
         let nextGB = max(0, currentGB + (increase ? 1 : -1))
-        var next = target.boundedAllocation(Int64((nextGB * 1e9).rounded()))
+        var next = max(floor, target.boundedAllocation(Int64((nextGB * 1e9).rounded())))
         if increase && next == currentBytes && currentBytes < maxBytes {
             next = maxBytes
-        } else if !increase && next == currentBytes && currentBytes > 0 {
-            next = target.boundedAllocation(max(0, currentBytes - 1_000_000_000))
+        } else if !increase && next == currentBytes && currentBytes > floor {
+            next = max(floor, target.boundedAllocation(max(floor, currentBytes - 1_000_000_000)))
         }
         return next
     }

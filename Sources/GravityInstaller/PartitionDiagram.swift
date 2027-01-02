@@ -63,6 +63,7 @@ private typealias DragOrigin = SwiftUI.State<Double?>
 struct PartitionDiagram: View {
     let target: StorageTarget
     @Binding var boundaryGB: Double
+    var minimumBytes: Int64 = 0
     var onStep: ((Bool) -> Void)? = nil
     @DragOrigin private var dragStartGB: Double? = nil
     private typealias T = InstallerTheme
@@ -153,7 +154,7 @@ struct PartitionDiagram: View {
                         onDragDelta: { deltaX in
                             let origin = dragStartGB ?? boundaryGB
                             let raw = origin + Double(deltaX / available) * Double(target.diagramTotalBytes) / 1e9
-                            let snapped = StorageAllocation.allocationBytes(forBoundaryGB: raw, target: target, snapToDisplayStep: true)
+                            let snapped = StorageAllocation.allocationBytes(forBoundaryGB: raw, target: target, snapToDisplayStep: true, minimumBytes: minimumBytes)
                             boundaryGB = Double(target.diagramTotalBytes - snapped) / 1e9
                         },
                         onDragEnd: { dragStartGB = nil }
