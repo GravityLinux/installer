@@ -481,7 +481,7 @@ enum TerminalClient {
         \(style.success("One restart to finish:"))
           \(style.accent("1.")) Shut down and wait 20 seconds.
           \(style.accent("2.")) Hold your Mac’s power button continuously until “Loading startup options” appears.
-          \(style.accent("3.")) Choose \(style.bold(name)), then Continue, and finalize with your macOS administrator login.
+          \(style.accent("3.")) Choose \(style.bold(name)), then Continue. If asked to select a volume to recover, pick Macintosh HD, then finalize with your macOS administrator login.
         \(style.dim("For more detailed steps, follow Apple’s recovery mode guide. \(GuideLinks.recovery.absoluteString)"))
         \(style.dim("When Startup Options appears, select \(name) instead of Options."))
         """

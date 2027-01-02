@@ -386,7 +386,7 @@ private typealias T = InstallerTheme
                 restartStep(1, "Shut down", "Click Shut Down below.")
                 restartStep(2, "Wait 20 seconds", "Give your Mac time to fully power off.")
                 restartStep(3, "Hold the power button", "Keep holding until “Loading startup options” appears.")
-                restartStep(4, "Choose \(model.volumeName)", "Select it, then click Continue.")
+                restartStep(4, "Choose \(model.volumeName)", "Select it, then click Continue. If asked to select a volume to recover, pick Macintosh HD.")
             }
             if let help = model.board?.powerButtonHelp {
                 HStack(alignment: .top, spacing: 8) { Image(systemName: "info.circle").frame(width: 14); Text(help).fixedSize(horizontal: false, vertical: true) }.font(T.font(12)).foregroundStyle(T.muted)
